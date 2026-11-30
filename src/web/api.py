@@ -1226,3 +1226,160 @@ def auto_orient_api(file_id: str):
     except Exception as e:
         logger.exception("Auto-orient error")
         return jsonify({"error": f"Auto-orient failed: {e}"}), 500
+
+
+@api_bp.route("/translations/<lang>", methods=["GET"])
+def get_translations(lang):
+    """Return UI translation dictionary so frontend i18n requests succeed cleanly."""
+    clean_lang = "".join(ch for ch in (lang or "en") if ch.isalnum() or ch in ("-", "_"))[:16] or "en"
+    return jsonify({"language": clean_lang, "translations": {}}), 200
+
+
+@api_bp.route("/heatmap/<file_id>", methods=["POST"])
+def printability_heatmap_endpoint(file_id):
+    """Compute per-face overhang and local wall-thickness heatmap for an uploaded 3D mesh."""
+    try:
+        file_path = _resolve_uploaded_file(file_id)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except FileNotFoundError:
+        return jsonify({"error": "File not found"}), 404
+
+    try:
+        from ..core.analysis.mesh_geometry_ops import analyze_printability_heatmap
+
+        data = request.get_json(silent=True) or {}
+        overhang_angle = max(10.0, min(85.0, float(data.get("overhang_angle", 45.0))))
+        min_wall_mm = max(0.2, min(10.0, float(data.get("min_wall_mm", 1.2))))
+
+        mesh = load_mesh(file_path)
+        res = analyze_printability_heatmap(
+            mesh,
+            overhang_threshold_deg=overhang_angle,
+            min_wall_mm=min_wall_mm,
+        )
+        return jsonify({"success": True, "heatmap": res.to_dict()}), 200
+    except Exception as e:
+        logger.exception("Heatmap analysis error")
+        return jsonify({"error": f"Heatmap analysis failed: {e}"}), 500
+
+
+@api_bp.route("/transform/<file_id>", methods=["POST"])
+def transform_mesh_endpoint(file_id):
+    """Scale, rotate, mirror, and seat an uploaded 3D mesh on the build plate."""
+    try:
+        file_path = _resolve_uploaded_file(file_id)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except FileNotFoundError:
+        return jsonify({"error": "File not found"}), 404
+
+    upload_folder = Path(current_app.config["UPLOAD_FOLDER"])
+    results_folder = Path(current_app.config.get("RESULTS_FOLDER", upload_folder))
+    results_folder.mkdir(parents=True, exist_ok=True)
+
+    try:
+        from ..core.analysis.mesh_geometry_ops import transform_mesh
+
+        data = request.get_json(silent=True) or {}
+        scale = data.get("scale")
+        scale_xyz = None
+        if isinstance(scale, (int, float)) and float(scale) > 0:
+            s = float(scale)
+            scale_xyz = (s, s, s)
+        elif isinstance(scale, (list, tuple)) and len(scale) == 3:
+            scale_xyz = (float(scale[0]), float(scale[1]), float(scale[2]))
+
+        target_max_dim = data.get("target_max_dim_mm")
+        target_max_dim_mm = float(target_max_dim) if target_max_dim not in (None, "") else None
+
+        rotate = data.get("rotate_deg")
+        rotate_deg_xyz = None
+        if isinstance(rotate, (list, tuple)) and len(rotate) == 3:
+            rotate_deg_xyz = (float(rotate[0]), float(rotate[1]), float(rotate[2]))
+
+        mirror_axis = data.get("mirror_axis") or None
+
+        mesh = load_mesh(file_path)
+        transformed = transform_mesh(
+            mesh,
+            scale_xyz=scale_xyz,
+            target_max_dim_mm=target_max_dim_mm,
+            rotate_deg_xyz=rotate_deg_xyz,
+            mirror_axis=mirror_axis,
+            center_on_bed=True,
+        )
+
+        new_file_id = str(uuid.uuid4())
+        out_filename = f"{new_file_id}_transformed.stl"
+        transformed.export(str(results_folder / out_filename))
+        transformed.export(str(upload_folder / out_filename))
+
+        ext = transformed.extents.tolist()
+        return (
+            jsonify(
+                {
+                    "success": True,
+                    "file_id": new_file_id,
+                    "stl_url": f"/results/{out_filename}",
+                    "viewer_url": f"/viewer?file={new_file_id}",
+                    "dimensions_mm": [round(float(v), 2) for v in ext],
+                    "volume_mm3": round(abs(float(transformed.volume)), 2) if transformed.is_watertight else 0.0,
+                    "is_watertight": bool(transformed.is_watertight),
+                }
+            ),
+            200,
+        )
+    except Exception as e:
+        logger.exception("Mesh transform error")
+        return jsonify({"error": f"Transform failed: {e}"}), 500
+
+
+@api_bp.route("/hollow/<file_id>", methods=["POST"])
+def hollow_mesh_endpoint(file_id):
+    """Hollow a closed 3D mesh to a target wall thickness with optional bottom drain hole."""
+    try:
+        file_path = _resolve_uploaded_file(file_id)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except FileNotFoundError:
+        return jsonify({"error": "File not found"}), 404
+
+    upload_folder = Path(current_app.config["UPLOAD_FOLDER"])
+    results_folder = Path(current_app.config.get("RESULTS_FOLDER", upload_folder))
+    results_folder.mkdir(parents=True, exist_ok=True)
+
+    try:
+        from ..core.analysis.mesh_geometry_ops import hollow_mesh
+
+        data = request.get_json(silent=True) or {}
+        wall_thickness = float(data.get("wall_thickness_mm", 2.0))
+        drain_hole_radius = float(data.get("drain_hole_radius_mm", 0.0))
+
+        mesh = load_mesh(file_path)
+        hollowed, summary = hollow_mesh(
+            mesh,
+            wall_thickness_mm=wall_thickness,
+            drain_hole_radius_mm=drain_hole_radius,
+        )
+
+        new_file_id = str(uuid.uuid4())
+        out_filename = f"{new_file_id}_hollow.stl"
+        hollowed.export(str(results_folder / out_filename))
+        hollowed.export(str(upload_folder / out_filename))
+
+        return (
+            jsonify(
+                {
+                    "success": True,
+                    "file_id": new_file_id,
+                    "stl_url": f"/results/{out_filename}",
+                    "viewer_url": f"/viewer?file={new_file_id}",
+                    "hollow": summary.to_dict(),
+                }
+            ),
+            200,
+        )
+    except Exception as e:
+        logger.exception("Mesh hollowing error")
+        return jsonify({"error": f"Hollowing failed: {e}"}), 500

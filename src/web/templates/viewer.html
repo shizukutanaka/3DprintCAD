@@ -104,6 +104,12 @@
                             </label>
                         </div>
                         <div style="margin-bottom: var(--ds-space-200);">
+                            <label style="display: flex; align-items: center; cursor: pointer; gap: var(--ds-space-100);">
+                                <input class="form-check-input" type="checkbox" id="heatmapToggle" style="margin: 0; cursor: pointer;">
+                                <span style="font-size: 0.875rem; color: var(--ds-neutral-100);">Overhang Heatmap</span>
+                            </label>
+                        </div>
+                        <div style="margin-bottom: var(--ds-space-200);">
                             <label for="materialSelect" style="font-size: 0.75rem; font-weight: 600; color: var(--ds-neutral-80); display: block; margin-bottom: var(--ds-space-050);">Material</label>
                             <select class="form-select form-select-sm" id="materialSelect" style="font-size: 0.875rem; padding: var(--ds-space-100); border: 1px solid var(--ds-neutral-10); border-radius: var(--ds-border-radius); background: var(--ds-surface-overlay);">
                                 <option value="plastic">Plastic</option>
@@ -133,7 +139,7 @@
             </div>
         </div>
 
-        <div class="card card-custom">
+        <div class="card card-custom mb-4">
             <div class="card-body">
                 <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: var(--ds-space-300);">
                     <h3 style="font-size: 1.125rem; font-weight: 600; margin: 0; color: var(--ds-neutral-100);">Analysis Results</h3>
@@ -177,6 +183,60 @@
                         </div>
                     </div>
                 </div>
+                <div id="heatmapSummaryBar" class="mt-3 small text-muted">
+                    Printability Score: <strong id="heatmapScoreText">-</strong> · Overhang Faces: <strong id="heatmapOverhangText">-</strong> · Min Wall: <strong id="heatmapWallText">-</strong>
+                </div>
+            </div>
+        </div>
+
+        <div class="card card-custom">
+            <div class="card-body">
+                <h3 style="font-size: 1.125rem; font-weight: 600; margin: 0 0 var(--ds-space-200) 0; color: var(--ds-neutral-100);">3D Geometry Tools</h3>
+                <div class="row g-3">
+                    <div class="col-md-6">
+                        <div class="p-3 border rounded bg-light h-100">
+                            <h6 class="mb-2">Scale &amp; Mirror</h6>
+                            <div class="row g-2 align-items-end mb-2">
+                                <div class="col-5">
+                                    <label for="transformScaleInput" class="form-label small mb-1">Uniform Scale</label>
+                                    <input type="number" step="0.1" min="0.1" max="10" value="1.5" class="form-control form-control-sm" id="transformScaleInput">
+                                </div>
+                                <div class="col-4">
+                                    <label for="transformMirrorSelect" class="form-label small mb-1">Mirror Axis</label>
+                                    <select class="form-select form-select-sm" id="transformMirrorSelect">
+                                        <option value="">None</option>
+                                        <option value="x">Mirror X</option>
+                                        <option value="y">Mirror Y</option>
+                                        <option value="z">Mirror Z</option>
+                                    </select>
+                                </div>
+                                <div class="col-3 d-grid">
+                                    <button type="button" class="btn btn-sm btn-primary-custom" id="applyTransformBtn">Apply</button>
+                                </div>
+                            </div>
+                            <div id="transformStatus" class="small text-muted">Open an STL to scale, mirror, or re-seat on bed.</div>
+                        </div>
+                    </div>
+                    <div class="col-md-6">
+                        <div class="p-3 border rounded bg-light h-100">
+                            <h6 class="mb-2">Watertight Hollowing (Resin / Lightweight)</h6>
+                            <div class="row g-2 align-items-end mb-2">
+                                <div class="col-4">
+                                    <label for="hollowWallInput" class="form-label small mb-1">Wall (mm)</label>
+                                    <input type="number" step="0.5" min="0.5" max="10" value="2.0" class="form-control form-control-sm" id="hollowWallInput">
+                                </div>
+                                <div class="col-4">
+                                    <label for="hollowDrainInput" class="form-label small mb-1">Drain Ø/2 (mm)</label>
+                                    <input type="number" step="0.5" min="0" max="15" value="2.0" class="form-control form-control-sm" id="hollowDrainInput">
+                                </div>
+                                <div class="col-4 d-grid">
+                                    <button type="button" class="btn btn-sm btn-primary-custom" id="applyHollowBtn">Hollow</button>
+                                </div>
+                            </div>
+                            <div id="hollowStatus" class="small text-muted">Hollows a closed STL with optional bottom drain hole.</div>
+                        </div>
+                    </div>
+                </div>
             </div>
         </div>
 {% endblock %}
@@ -191,7 +251,72 @@
     let mesh = null;
     let normalsHelper = null;
     let grid = null;
+    let currentViewerFileId = null;
     const container = document.getElementById('viewer-container');
+
+    function applyHeatmapVertexColors(geometry) {
+        const nonIdx = geometry.index ? geometry.toNonIndexed() : geometry;
+        nonIdx.computeVertexNormals();
+        const pos = nonIdx.attributes.position;
+        const count = pos.count;
+        const colors = new Float32Array(count * 3);
+
+        nonIdx.computeBoundingBox();
+        const minZ = nonIdx.boundingBox ? nonIdx.boundingBox.min.z : 0;
+        const vA = new THREE.Vector3();
+        const vB = new THREE.Vector3();
+        const vC = new THREE.Vector3();
+        const ab = new THREE.Vector3();
+        const ac = new THREE.Vector3();
+        const n = new THREE.Vector3();
+
+        for (let i = 0; i < count; i += 3) {
+            vA.fromBufferAttribute(pos, i);
+            vB.fromBufferAttribute(pos, i + 1);
+            vC.fromBufferAttribute(pos, i + 2);
+            ab.subVectors(vB, vA);
+            ac.subVectors(vC, vA);
+            n.crossVectors(ab, ac).normalize();
+
+            const cz = (vA.z + vB.z + vC.z) / 3.0;
+            // STL coordinates are CAD Z-up: downward faces (n.z < 0) above build plate are overhangs
+            let r = 0.13, g = 0.77, b = 0.37; // safe green
+            if (n.z < -0.707 && cz > minZ + 0.1) {
+                r = 0.94; g = 0.27; b = 0.27; // severe overhang (>45 deg) red
+            } else if (n.z < -0.35 && cz > minZ + 0.1) {
+                r = 0.96; g = 0.62; b = 0.04; // caution orange
+            }
+            for (let k = 0; k < 3; k++) {
+                colors[(i + k) * 3] = r;
+                colors[(i + k) * 3 + 1] = g;
+                colors[(i + k) * 3 + 2] = b;
+            }
+        }
+        nonIdx.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+        return nonIdx;
+    }
+
+    function toggleHeatmap() {
+        if (!mesh) return;
+        const enabled = document.getElementById('heatmapToggle').checked;
+        if (enabled) {
+            const coloredGeo = applyHeatmapVertexColors(mesh.geometry);
+            if (coloredGeo !== mesh.geometry) {
+                mesh.geometry.dispose();
+                mesh.geometry = coloredGeo;
+            }
+            const oldMat = mesh.material;
+            mesh.material = new THREE.MeshStandardMaterial({
+                vertexColors: true,
+                roughness: 0.45,
+                metalness: 0.05,
+                wireframe: document.getElementById('wireframeToggle').checked
+            });
+            oldMat.dispose();
+        } else {
+            changeMaterial();
+        }
+    }
 
     function createMaterial() {
         const materialType = document.getElementById('materialSelect').value;
@@ -322,6 +447,9 @@
             normalsHelper = buildNormalsHelper(mesh);
             if (normalsHelper) scene.add(normalsHelper);
         }
+        if (document.getElementById('heatmapToggle')?.checked) {
+            toggleHeatmap();
+        }
 
         const vertCount = geometry.attributes.position ? geometry.attributes.position.count : 0;
         const faceCount = geometry.index
@@ -384,6 +512,7 @@
     }
 
     async function runBackendAnalysisForFileId(fileId) {
+        currentViewerFileId = fileId;
         try {
             const valResp = await axios.post(`/api/validate/${fileId}`, {});
             const validation = valResp.data?.validation || null;
@@ -395,8 +524,67 @@
             } catch (sliceErr) {
                 console.warn('Slice estimate skipped:', sliceErr);
             }
+
+            try {
+                const hmResp = await axios.post(`/api/heatmap/${fileId}`, { overhang_angle: 45, min_wall_mm: 1.2 });
+                const hm = hmResp.data?.heatmap;
+                if (hm) {
+                    document.getElementById('heatmapScoreText').textContent = `${hm.printability_score}/100`;
+                    document.getElementById('heatmapOverhangText').textContent = `${hm.overhang_face_count} (${hm.overhang_area_mm2} mm²)`;
+                    document.getElementById('heatmapWallText').textContent = hm.min_wall_thickness_mm != null ? `${hm.min_wall_thickness_mm} mm` : 'N/A';
+                }
+            } catch (hmErr) {
+                console.warn('Heatmap analysis skipped:', hmErr);
+            }
         } catch (err) {
             console.warn('Backend analysis failed:', err);
+        }
+    }
+
+    async function applyViewerTransform() {
+        const statusEl = document.getElementById('transformStatus');
+        if (!currentViewerFileId) {
+            statusEl.innerHTML = '<span class="text-warning">Open an STL file first.</span>';
+            return;
+        }
+        statusEl.textContent = 'Transforming mesh...';
+        try {
+            const scale = parseFloat(document.getElementById('transformScaleInput').value || '1.0');
+            const mirror = document.getElementById('transformMirrorSelect').value || null;
+            const resp = await axios.post(`/api/transform/${currentViewerFileId}`, {
+                scale,
+                mirror_axis: mirror
+            });
+            const d = resp.data;
+            currentViewerFileId = d.file_id;
+            statusEl.innerHTML = `Scaled to <strong>${d.dimensions_mm.join(' × ')} mm</strong> (${d.volume_mm3} mm³) · <a href="${d.stl_url}" download>Download STL</a>`;
+            await loadSTLFromUrl(d.stl_url, `Transformed (${scale}x)`, d.file_id);
+        } catch (err) {
+            statusEl.innerHTML = `<span class="text-danger">${err?.response?.data?.error || err.message}</span>`;
+        }
+    }
+
+    async function applyViewerHollow() {
+        const statusEl = document.getElementById('hollowStatus');
+        if (!currentViewerFileId) {
+            statusEl.innerHTML = '<span class="text-warning">Open an STL file first.</span>';
+            return;
+        }
+        statusEl.textContent = 'Hollowing mesh...';
+        try {
+            const wall = parseFloat(document.getElementById('hollowWallInput').value || '2.0');
+            const drain = parseFloat(document.getElementById('hollowDrainInput').value || '0.0');
+            const resp = await axios.post(`/api/hollow/${currentViewerFileId}`, {
+                wall_thickness_mm: wall,
+                drain_hole_radius_mm: drain
+            });
+            const d = resp.data;
+            const h = d.hollow;
+            currentViewerFileId = d.file_id;
+            statusEl.innerHTML = `Saved <strong>${h.material_saved_pct}%</strong> material (${h.hollow_volume_mm3} mm³, watertight=${h.is_watertight}) · <a href="${d.stl_url}" download>Download Hollow STL</a>`;
+            await loadSTLFromUrl(d.stl_url, `Hollowed (${wall}mm)`, d.file_id);
+        } catch (err) {
+            statusEl.innerHTML = `<span class="text-danger">${err?.response?.data?.error || err.message}</span>`;
         }
     }
 
@@ -622,8 +810,11 @@
         document.getElementById('normalsToggle').addEventListener('change', toggleNormals);
         document.getElementById('gridToggle').addEventListener('change', toggleGrid);
         document.getElementById('shadowsToggle').addEventListener('change', toggleShadows);
+        document.getElementById('heatmapToggle').addEventListener('change', toggleHeatmap);
         document.getElementById('materialSelect').addEventListener('change', changeMaterial);
         document.getElementById('colorPicker').addEventListener('change', changeColor);
+        document.getElementById('applyTransformBtn').addEventListener('click', applyViewerTransform);
+        document.getElementById('applyHollowBtn').addEventListener('click', applyViewerHollow);
 
         // Drag-and-drop STL directly onto 3D viewport
         container.addEventListener('dragover', (e) => {

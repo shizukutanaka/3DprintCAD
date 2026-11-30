@@ -310,7 +310,34 @@
                         <i class="bi bi-scissors"></i> Split Model
                     </button>
                 </div>
-                <div id="splitStatus" class="small text-muted"></div>
+                <div id="splitStatus" class="small text-muted mb-3"></div>
+
+                <hr class="my-3">
+                <h6 class="small fw-semibold mb-2">3D Thermal Warping &amp; Cooling Risk</h6>
+                <div class="row g-2 mb-2">
+                    <div class="col-6">
+                        <label for="thermalMaterialSelect" class="form-label small mb-0">Material</label>
+                        <select class="form-select form-select-sm" id="thermalMaterialSelect">
+                            <option value="pla">PLA</option>
+                            <option value="petg">PETG</option>
+                            <option value="abs" selected>ABS</option>
+                            <option value="asa">ASA</option>
+                            <option value="nylon">Nylon (PA)</option>
+                            <option value="pc">Polycarbonate</option>
+                            <option value="tpu">TPU 95A</option>
+                        </select>
+                    </div>
+                    <div class="col-6">
+                        <label for="thermalChamberInput" class="form-label small mb-0">Chamber (°C)</label>
+                        <input type="number" min="15" max="90" step="5" value="25" class="form-control form-control-sm" id="thermalChamberInput">
+                    </div>
+                </div>
+                <div class="d-grid gap-1 mb-2">
+                    <button type="button" class="btn btn-outline-danger btn-sm" id="thermalRiskBtn">
+                        <i class="bi bi-thermometer-high"></i> Simulate Thermal Warp
+                    </button>
+                </div>
+                <div id="thermalRiskStatus" class="small text-muted"></div>
             </div>
         </div>
     </div>
@@ -326,6 +353,7 @@
     let scene, camera, renderer, controls;
     let mesh = null;
     let supportMesh = null;
+    let thermalHotspotsGroup = null;
     let slicePlane = null;
     let currentFile = null;
     let currentFileId = null;
@@ -955,6 +983,74 @@
         }
     }
 
+    function clearThermalHotspots() {
+        if (thermalHotspotsGroup) {
+            scene.remove(thermalHotspotsGroup);
+            thermalHotspotsGroup.traverse((child) => {
+                if (child.geometry) child.geometry.dispose();
+                if (child.material) child.material.dispose();
+            });
+            thermalHotspotsGroup = null;
+        }
+    }
+
+    function renderThermalHotspots(hotspots) {
+        clearThermalHotspots();
+        if (!Array.isArray(hotspots) || hotspots.length === 0) return;
+        thermalHotspotsGroup = new THREE.Group();
+        const radius = Math.max(1.2, 2.2 * modelScale);
+        hotspots.forEach((h) => {
+            const color = h.kind === 'warp_corner' ? 0xef4444 : (h.kind === 'necking' ? 0xf59e0b : 0xec4899);
+            const geo = new THREE.SphereGeometry(radius, 16, 12);
+            const mat = new THREE.MeshStandardMaterial({
+                color,
+                emissive: color,
+                emissiveIntensity: 0.35,
+                transparent: true,
+                opacity: 0.9
+            });
+            const marker = new THREE.Mesh(geo, mat);
+            marker.position.set(
+                (h.x - modelCenterX) * modelScale,
+                h.z * modelScale,
+                -(h.y - modelCenterY) * modelScale
+            );
+            thermalHotspotsGroup.add(marker);
+        });
+        scene.add(thermalHotspotsGroup);
+    }
+
+    async function runThermalRisk() {
+        const statusEl = document.getElementById('thermalRiskStatus');
+        if (!currentFile && !currentFileId) {
+            statusEl.innerHTML = '<span class="text-warning">Open an STL file first.</span>';
+            return;
+        }
+        statusEl.textContent = 'Simulating 3D thermal warping & layer cooling...';
+        try {
+            const fileId = await ensureUploaded();
+            const material = document.getElementById('thermalMaterialSelect').value || 'abs';
+            const chamberTemp = parseFloat(document.getElementById('thermalChamberInput').value || '25');
+            const infill = parseFloat(document.getElementById('infill-density')?.value || '20');
+            const resp = await axios.post(`/api/slicer/thermal-risk/${fileId}`, {
+                material,
+                chamber_temp_c: chamberTemp,
+                infill_density: infill / 100.0
+            });
+            const tr = resp.data.thermal_risk;
+            renderThermalHotspots(tr.hotspots);
+            const badgeCls = tr.verdict === 'LOW' ? 'bg-success' : (tr.verdict === 'MODERATE' ? 'bg-info text-dark' : (tr.verdict === 'HIGH' ? 'bg-warning text-dark' : 'bg-danger'));
+            const recText = (tr.recommendations && tr.recommendations.length > 0) ? tr.recommendations[0] : '';
+            statusEl.innerHTML = `
+                <div><span class="badge ${badgeCls}">${tr.verdict} (${tr.risk_score}/100)</span> · Warp ~<strong>${tr.predicted_warp_lift_mm} mm</strong></div>
+                <div class="mt-1">Heat-soak layers: ${tr.cooling_risk_layers} · Necking planes: ${tr.necking_planes_z_mm.length}</div>
+                <div class="mt-1 text-dark">${recText}</div>
+            `;
+        } catch (err) {
+            statusEl.innerHTML = `<span class="text-danger">${err?.response?.data?.error || err.message}</span>`;
+        }
+    }
+
     document.addEventListener('DOMContentLoaded', () => {
         initPreview();
 
@@ -1029,6 +1125,9 @@
             if (!file) return;
             currentFile = file;
             currentFileId = null;
+            clearThermalHotspots();
+            const thEl = document.getElementById('thermalRiskStatus');
+            if (thEl) thEl.textContent = '';
             const buffer = await file.arrayBuffer();
             const geometry = new THREE.STLLoader().parse(buffer);
             displaySTLGeometry(geometry, file.name);
@@ -1038,6 +1137,7 @@
         document.getElementById('generateSupportsBtn').addEventListener('click', runGenerateSupports);
         document.getElementById('autoNestBtn').addEventListener('click', runAutoNest);
         document.getElementById('splitModelBtn').addEventListener('click', runSplitModel);
+        document.getElementById('thermalRiskBtn').addEventListener('click', runThermalRisk);
         document.getElementById('toggleSupportsBtn').addEventListener('click', () => {
             if (!supportMesh) return;
             supportMesh.visible = !supportMesh.visible;

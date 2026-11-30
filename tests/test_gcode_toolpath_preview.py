@@ -108,11 +108,38 @@ def test_slice_and_gcode_preview_endpoints_end_to_end(web_client):
     assert p["segment_counts"]["perimeter"] > 0
     assert p["segment_counts"]["infill"] > 0
 
+    # Every layer's reported Z must match the actual extrusion Z of its segments (no Z-hop drift)
+    for layer in p["layers"]:
+        ext_segs = layer["perimeter"] + layer["infill"] + layer["support"]
+        if ext_segs:
+            assert layer["z"] == pytest.approx(ext_segs[0][5], abs=1e-3)
+
     # Path traversal and non-gcode extensions rejected
     bad_ext = web_client.get("/api/gcode/preview/secret.txt")
     assert bad_ext.status_code == 400
     bad_trav = web_client.get("/api/gcode/preview/..%2Fsecret.gcode")
     assert bad_trav.status_code in (400, 404)
+
+
+def test_layer_z_ignores_zhop_travel_before_extrusion():
+    gcode = """
+    G90
+    M82
+    ;LAYER:0
+    G0 Z0.400 F6000 ; Z-hop before layer 0 travel
+    G0 X10 Y10 F6000 ; Travel to Perimeter
+    G1 Z0.200 F6000 ; Un-hop to layer 0
+    G1 X30 Y10 E1.0 F1800
+    ;LAYER:1
+    G0 Z0.600 F6000 ; Z-hop before layer 1 travel
+    G0 X10 Y10 F6000 ; Travel to Perimeter
+    G1 Z0.400 F6000 ; Un-hop to layer 1
+    G1 X30 Y10 E2.0 F1800
+    """
+    res = parse_gcode_toolpaths(gcode)
+    assert res.layer_count == 2
+    assert res.layers[0]["z"] == pytest.approx(0.2, abs=1e-3)
+    assert res.layers[1]["z"] == pytest.approx(0.4, abs=1e-3)
 
 
 def test_gcode_preview_upload_endpoint(web_client):

@@ -1565,3 +1565,82 @@ def gcode_preview_upload():
     except Exception as e:
         logger.exception("G-code upload preview error")
         return jsonify({"error": f"Failed to parse G-code: {e}"}), 500
+
+
+@api_bp.route("/mesh/wall-thickness/<file_id>", methods=["POST"])
+def mesh_wall_thickness_endpoint(file_id):
+    """Run inward ray-cast 3D wall-thickness analysis on an uploaded mesh."""
+    try:
+        file_path = _resolve_uploaded_file(file_id)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except FileNotFoundError:
+        return jsonify({"error": "File not found"}), 404
+
+    try:
+        from ..core.analysis.wall_thickness_and_decimation import analyze_wall_thickness
+
+        data = request.get_json(silent=True) or {}
+        min_wall_mm = float(data.get("min_wall_mm", 0.8))
+        if min_wall_mm <= 0 or min_wall_mm > 50.0:
+            return jsonify({"error": "min_wall_mm must be between 0 and 50"}), 400
+
+        mesh = load_mesh(file_path)
+        result = analyze_wall_thickness(mesh, min_wall_mm=min_wall_mm)
+        return jsonify({"success": True, "file_id": file_id, "wall_thickness": result.to_dict()}), 200
+    except Exception as e:
+        logger.exception("Wall-thickness analysis error")
+        return jsonify({"error": f"Wall-thickness analysis failed: {e}"}), 500
+
+
+@api_bp.route("/mesh/decimate/<file_id>", methods=["POST"])
+def mesh_decimate_endpoint(file_id):
+    """Simplify a 3D mesh using watertight-preserving Garland-Heckbert QEM edge collapses."""
+    try:
+        file_path = _resolve_uploaded_file(file_id)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except FileNotFoundError:
+        return jsonify({"error": "File not found"}), 404
+
+    upload_folder = Path(current_app.config["UPLOAD_FOLDER"])
+    results_folder = Path(current_app.config.get("RESULTS_FOLDER", upload_folder))
+    results_folder.mkdir(parents=True, exist_ok=True)
+
+    try:
+        from ..core.analysis.wall_thickness_and_decimation import decimate_mesh_qem
+
+        data = request.get_json(silent=True) or {}
+        target_ratio = float(data.get("target_ratio", 0.5))
+        target_faces = data.get("target_faces")
+        if target_faces is not None:
+            target_faces = int(target_faces)
+            if target_faces < 4:
+                return jsonify({"error": "target_faces must be >= 4"}), 400
+        elif not (0.05 <= target_ratio <= 0.99):
+            return jsonify({"error": "target_ratio must be between 0.05 and 0.99"}), 400
+
+        mesh = load_mesh(file_path)
+        dec = decimate_mesh_qem(mesh, target_ratio=target_ratio, target_faces=target_faces)
+
+        new_file_id = str(uuid.uuid4())
+        out_name = f"{new_file_id}_decimated.stl"
+        dec.mesh.export(str(results_folder / out_name))
+        dec.mesh.export(str(upload_folder / out_name))
+
+        return (
+            jsonify(
+                {
+                    "success": True,
+                    "file_id": new_file_id,
+                    "stl_url": f"/results/{out_name}",
+                    "viewer_url": f"/viewer?file={new_file_id}",
+                    "slicer_url": f"/slicer?file={new_file_id}",
+                    "decimation": dec.to_dict(),
+                }
+            ),
+            200,
+        )
+    except Exception as e:
+        logger.exception("Mesh decimation error")
+        return jsonify({"error": f"Mesh decimation failed: {e}"}), 500

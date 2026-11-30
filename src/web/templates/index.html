@@ -39,7 +39,7 @@
         <div class="card card-custom mb-4">
             <div class="card-header d-flex justify-content-between align-items-center">
                 <h2 class="h5 mb-0">Start a New Validation</h2>
-                <button class="btn btn-primary-custom" onclick="document.getElementById('fileInput').click()">
+                <button class="btn btn-primary-custom" id="uploadModelBtn" type="button">
                     <i class="bi bi-upload me-2"></i>Upload Model
                 </button>
             </div>
@@ -224,10 +224,20 @@
 {% block extra_js %}
 <script nonce="{{ g.csp_nonce if g.csp_nonce else '' }}">
     const uploadZone = document.getElementById('uploadZone');
+    const uploadModelBtn = document.getElementById('uploadModelBtn');
     const fileInput = document.getElementById('fileInput');
     const fileList = document.getElementById('fileList');
     const progressContainer = document.getElementById('uploadProgressContainer');
     let uploadedFiles = [];
+
+    if (uploadModelBtn) {
+        uploadModelBtn.addEventListener('click', () => fileInput.click());
+    }
+    uploadZone.addEventListener('click', (e) => {
+        if (e.target !== fileInput) {
+            fileInput.click();
+        }
+    });
 
     // Drag and drop handlers
     uploadZone.addEventListener('dragover', (e) => {
@@ -410,6 +420,7 @@
         statusIndicator.innerHTML = statusHtml;
 
         if (validation && (status === 'valid' || status === 'issues')) {
+            card.dataset.fileId = fileId;
             resultsDiv.style.display = 'block';
             resultsDiv.innerHTML = `
                 <small class="text-muted">
@@ -418,16 +429,17 @@
                     Faces: ${validation.mesh_stats.face_count}
                 </small>
                 <div class="mt-2">
-                    <button class="btn btn-sm btn-outline-primary me-1" onclick="viewDetails('${fileId}')">
+                    <button class="btn btn-sm btn-outline-primary me-1" type="button" onclick="viewDetails('${fileId}')">
                         <i class="bi bi-eye"></i> View
                     </button>
-                    <button class="btn btn-sm btn-outline-success me-1" onclick="repairMesh('${fileId}')">
+                    <button class="btn btn-sm btn-outline-success me-1" type="button" onclick="repairMesh('${fileId}')">
                         <i class="bi bi-tools"></i> Repair
                     </button>
-                    <button class="btn btn-sm btn-outline-info" onclick="sliceMesh('${fileId}')">
+                    <button class="btn btn-sm btn-outline-info" type="button" onclick="sliceMesh('${fileId}')">
                         <i class="bi bi-layers"></i> Slice
                     </button>
                 </div>
+                <div class="action-output mt-2" style="display: none;"></div>
             `;
         }
     }
@@ -466,12 +478,68 @@
         window.location.href = `/viewer?file=${fileId}`;
     }
 
-    function repairMesh(fileId) {
-        (window.enhancedUI?.showNotification)?.(`メッシュ ${fileId} の修復は準備中です`, 'info', 4000);
+    async function repairMesh(fileId) {
+        const card = document.querySelector(`.card[data-file-id="${fileId}"]`);
+        const output = card?.querySelector('.action-output');
+        if (output) {
+            output.style.display = 'block';
+            output.innerHTML = '<small class="text-muted">Repairing mesh...</small>';
+        }
+        try {
+            const response = await axios.post(`/api/repair/${fileId}`, { aggressive: false });
+            const data = response.data;
+            const validation = data.validation;
+            if (card && validation) {
+                const status = validation.is_valid ? 'valid' : 'issues';
+                updateFileCard(card, status, fileId, validation);
+                const updatedOutput = card.querySelector('.action-output');
+                if (updatedOutput) {
+                    updatedOutput.style.display = 'block';
+                    const dlLink = data.download_url
+                        ? ` <a href="${data.download_url}" class="btn btn-sm btn-link p-0 ms-2" download>Download Repaired STL</a>`
+                        : '';
+                    updatedOutput.innerHTML = `<div class="alert alert-success py-1 px-2 mb-0"><small>Repair complete (issues: ${validation.issues ? validation.issues.length : 0}).${dlLink}</small></div>`;
+                }
+                updateStats();
+            }
+            (window.enhancedUI?.showNotification)?.('メッシュの修復が完了しました', 'success', 4000);
+        } catch (error) {
+            console.error('Repair error:', error);
+            if (output) {
+                output.innerHTML = `<div class="alert alert-danger py-1 px-2 mb-0"><small>Repair failed: ${error?.response?.data?.error || error.message}</small></div>`;
+            }
+            (window.enhancedUI?.showNotification)?.('メッシュの修復に失敗しました', 'error', 5000);
+        }
     }
 
-    function sliceMesh(fileId) {
-        (window.enhancedUI?.showNotification)?.(`メッシュ ${fileId} のスライスは準備中です`, 'info', 4000);
+    async function sliceMesh(fileId) {
+        const card = document.querySelector(`.card[data-file-id="${fileId}"]`);
+        const output = card?.querySelector('.action-output');
+        if (output) {
+            output.style.display = 'block';
+            output.innerHTML = '<small class="text-muted">Slicing mesh...</small>';
+        }
+        try {
+            const response = await axios.post(`/api/slice/${fileId}`, {
+                layer_height: 0.2,
+                infill_density: 20,
+                print_speed: 50
+            });
+            const data = response.data;
+            const mins = data.estimated_print_time ? (data.estimated_print_time / 60).toFixed(1) : '0.0';
+            const grams = data.material_used_grams != null ? Number(data.material_used_grams).toFixed(2) : '0.00';
+            if (output) {
+                output.style.display = 'block';
+                output.innerHTML = `<div class="alert alert-info py-1 px-2 mb-0"><small>Sliced: ${data.total_layers} layers | Est. time: ${mins} min | Material: ${grams} g</small></div>`;
+            }
+            (window.enhancedUI?.showNotification)?.(`スライス完了 (${data.total_layers} 層)`, 'success', 4000);
+        } catch (error) {
+            console.error('Slice error:', error);
+            if (output) {
+                output.innerHTML = `<div class="alert alert-danger py-1 px-2 mb-0"><small>Slicing failed: ${error?.response?.data?.error || error.message}</small></div>`;
+            }
+            (window.enhancedUI?.showNotification)?.('スライスに失敗しました', 'error', 5000);
+        }
     }
 
     // Check API health on load

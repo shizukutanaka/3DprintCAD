@@ -276,3 +276,46 @@ class TestAutomationAndSlicing:
         payload = result.to_dict()
         assert payload["is_valid"] is result.success
         assert payload["success"] is result.success
+
+    def test_web_ui_csrf_csp_and_static_assets(self, tmp_path: Path, valid_cube_mesh):
+        import re
+
+        app = create_app()
+        app.config["UPLOAD_FOLDER"] = tmp_path / "uploads"
+        app.config["RESULTS_FOLDER"] = tmp_path / "results"
+        app.config["UPLOAD_FOLDER"].mkdir()
+        app.config["RESULTS_FOLDER"].mkdir()
+        client = app.test_client()
+
+        resp_home = client.get("/")
+        assert resp_home.status_code == 200
+        html = resp_home.get_data(as_text=True)
+        match = re.search(r'<meta name="csrf-token" content="([^"]+)"', html)
+        assert match is not None
+        csrf_token = match.group(1)
+
+        csp = resp_home.headers.get("Content-Security-Policy", "")
+        assert "script-src 'self' 'unsafe-inline'" in csp
+        assert "'nonce-" not in csp
+
+        resp_analysis = client.get("/analysis")
+        assert resp_analysis.status_code == 200
+
+        for asset in (
+            "/static/css/bootstrap.min.css",
+            "/static/css/bootstrap-icons.css",
+            "/static/js/bootstrap.bundle.min.js",
+            "/static/js/axios.min.js",
+            "/static/js/ai-features.js",
+        ):
+            assert client.get(asset).status_code == 200
+
+        resp_up = client.post(
+            "/api/upload",
+            data={"file": (io.BytesIO(_stl_bytes(valid_cube_mesh)), "cube.stl")},
+            headers={"X-CSRFToken": csrf_token},
+            content_type="multipart/form-data",
+            environ_base={"REMOTE_ADDR": "10.6.0.1"},
+        )
+        assert resp_up.status_code == 200
+        assert resp_up.get_json()["validation"]["is_valid"] is True

@@ -6,7 +6,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import Dict, Optional, Tuple
 from functools import wraps
-from flask import request, jsonify
+from flask import current_app, request, jsonify
 import logging
 from datetime import datetime, timedelta
 
@@ -255,6 +255,8 @@ def rate_limit(endpoint_override: Optional[str] = None,
     def decorator(f):
         @wraps(f)
         def wrapped(*args, **kwargs):
+            if current_app.config.get("TESTING") and not current_app.config.get("RATELIMIT_ENABLED", False):
+                return f(*args, **kwargs)
             client_id = rate_limiter.get_client_id()
             endpoint = endpoint_override or request.endpoint or request.path
 

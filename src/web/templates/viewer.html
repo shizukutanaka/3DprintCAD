@@ -133,6 +133,14 @@
                             <input type="range" class="form-range" id="clipPositionSlider" min="0" max="100" value="50" disabled>
                             <div style="font-size: 0.7rem; color: var(--ds-neutral-60);" id="clipPositionLabel">Clip: Off</div>
                         </div>
+                        <div style="margin-top: var(--ds-space-150); padding-top: var(--ds-space-150); border-top: 1px solid var(--ds-neutral-10);">
+                            <label style="font-size: 0.75rem; font-weight: 600; color: var(--ds-neutral-80); display: block; margin-bottom: var(--ds-space-050);">3D Caliper (Measure)</label>
+                            <div style="display: flex; gap: 4px; margin-bottom: 4px;">
+                                <button type="button" class="btn btn-sm btn-outline-primary flex-fill" id="measureToggleBtn" style="font-size: 0.72rem; padding: 2px 6px;">Measure: Off</button>
+                                <button type="button" class="btn btn-sm btn-outline-secondary" id="measureClearBtn" style="font-size: 0.72rem; padding: 2px 6px;">Clear</button>
+                            </div>
+                            <div style="font-size: 0.7rem; color: var(--ds-neutral-60);" id="measureReadout">Click 2 points on mesh</div>
+                        </div>
                     </div>
 
                     <div class="viewer-info">
@@ -283,6 +291,40 @@
                             <div id="exportStatus" class="small text-muted">Export the current mesh to 3MF, OBJ, PLY, GLB, or STL.</div>
                         </div>
                     </div>
+                    <div class="col-md-6">
+                        <div class="p-3 border rounded bg-light h-100">
+                            <h6 class="mb-2">Wall-Thickness Heatmap (Ray-Cast)</h6>
+                            <div class="row g-2 align-items-end mb-2">
+                                <div class="col-6">
+                                    <label for="wallThicknessMinInput" class="form-label small mb-1">Min Wall (mm)</label>
+                                    <input type="number" step="0.1" min="0.2" max="10" value="0.8" class="form-control form-control-sm" id="wallThicknessMinInput">
+                                </div>
+                                <div class="col-6 d-grid">
+                                    <button type="button" class="btn btn-sm btn-primary-custom" id="applyWallThicknessBtn">Analyze Walls</button>
+                                </div>
+                            </div>
+                            <div id="wallThicknessStatus" class="small text-muted">Ray-casts opposing wall thickness (red &lt; min wall, green &ge; 2&times; min wall).</div>
+                        </div>
+                    </div>
+                    <div class="col-md-6">
+                        <div class="p-3 border rounded bg-light h-100">
+                            <h6 class="mb-2">QEM Mesh Decimation</h6>
+                            <div class="row g-2 align-items-end mb-2">
+                                <div class="col-6">
+                                    <label for="decimateRatioSelect" class="form-label small mb-1">Keep Faces</label>
+                                    <select class="form-select form-select-sm" id="decimateRatioSelect">
+                                        <option value="0.75">75% (Light)</option>
+                                        <option value="0.5" selected>50% (Balanced)</option>
+                                        <option value="0.25">25% (Aggressive)</option>
+                                    </select>
+                                </div>
+                                <div class="col-6 d-grid">
+                                    <button type="button" class="btn btn-sm btn-primary-custom" id="applyDecimateBtn">Decimate Mesh</button>
+                                </div>
+                            </div>
+                            <div id="decimateStatus" class="small text-muted">Watertight-preserving Garland-Heckbert QEM triangle simplification.</div>
+                        </div>
+                    </div>
                 </div>
             </div>
         </div>
@@ -300,6 +342,10 @@
     let grid = null;
     let currentViewerFileId = null;
     let clipPlane = new THREE.Plane(new THREE.Vector3(0, 0, -1), 0);
+    let measureMode = false;
+    let measurePoints = [];
+    let measureGroup = null;
+    const measureRaycaster = new THREE.Raycaster();
     const container = document.getElementById('viewer-container');
 
     function applyHeatmapVertexColors(geometry) {
@@ -811,6 +857,167 @@
         }
     }
 
+    function applyWallThicknessColors(faceBins, palette) {
+        if (!mesh || !mesh.geometry || !Array.isArray(faceBins) || !faceBins.length) return;
+        const geom = mesh.geometry.index ? mesh.geometry.toNonIndexed() : mesh.geometry;
+        if (geom !== mesh.geometry) {
+            mesh.geometry.dispose();
+            mesh.geometry = geom;
+        }
+        const pos = geom.attributes.position;
+        const vertCount = pos.count;
+        const triCount = Math.floor(vertCount / 3);
+        const colors = new Float32Array(vertCount * 3);
+        for (let t = 0; t < triCount; t++) {
+            const bin = t < faceBins.length ? faceBins[t] : 7;
+            const rgb = palette[Math.max(0, Math.min(palette.length - 1, bin))] || [34, 197, 94];
+            const r = rgb[0] / 255.0;
+            const g = rgb[1] / 255.0;
+            const b = rgb[2] / 255.0;
+            for (let k = 0; k < 3; k++) {
+                const idx = (t * 3 + k) * 3;
+                colors[idx] = r;
+                colors[idx + 1] = g;
+                colors[idx + 2] = b;
+            }
+        }
+        geom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+        if (mesh.material) {
+            mesh.material.vertexColors = true;
+            mesh.material.color.set(0xffffff);
+            mesh.material.needsUpdate = true;
+        }
+    }
+
+    async function applyViewerWallThickness() {
+        const statusEl = document.getElementById('wallThicknessStatus');
+        if (!currentViewerFileId) {
+            statusEl.innerHTML = '<span class="text-warning">Open an STL file first.</span>';
+            return;
+        }
+        const minWall = parseFloat(document.getElementById('wallThicknessMinInput').value || '0.8');
+        statusEl.textContent = 'Ray-casting wall thickness...';
+        try {
+            const resp = await axios.post(`/api/mesh/wall-thickness/${currentViewerFileId}`, { min_wall_mm: minWall });
+            const wt = resp.data.wall_thickness;
+            applyWallThicknessColors(wt.face_bins, wt.palette);
+            const badge = wt.passes_min_wall
+                ? '<span class="badge bg-success">PASS</span>'
+                : '<span class="badge bg-danger">THIN WALLS</span>';
+            statusEl.innerHTML = `${badge} Min ${wt.min_thickness_mm} mm · P5 ${wt.p5_thickness_mm} mm · Med ${wt.median_thickness_mm} mm · Thin ${wt.thin_wall_pct}%`;
+        } catch (err) {
+            statusEl.innerHTML = `<span class="text-danger">${err?.response?.data?.error || err.message}</span>`;
+        }
+    }
+
+    async function applyViewerDecimate() {
+        const statusEl = document.getElementById('decimateStatus');
+        if (!currentViewerFileId) {
+            statusEl.innerHTML = '<span class="text-warning">Open an STL file first.</span>';
+            return;
+        }
+        const targetRatio = parseFloat(document.getElementById('decimateRatioSelect').value || '0.5');
+        statusEl.textContent = 'Running QEM edge-collapse decimation...';
+        try {
+            const resp = await axios.post(`/api/mesh/decimate/${currentViewerFileId}`, { target_ratio: targetRatio });
+            const d = resp.data;
+            const dec = d.decimation;
+            currentViewerFileId = d.file_id;
+            const wtLabel = dec.is_watertight ? 'watertight' : 'open';
+            statusEl.innerHTML = `${dec.original_faces.toLocaleString()} &rarr; ${dec.final_faces.toLocaleString()} faces (-${dec.reduction_pct}%, ${wtLabel}, vol Δ ${dec.volume_change_pct}%) · <a href="${d.stl_url}" download>Download STL</a>`;
+            loadSTLFromUrl(d.stl_url, 'Decimated STL', d.file_id);
+        } catch (err) {
+            statusEl.innerHTML = `<span class="text-danger">${err?.response?.data?.error || err.message}</span>`;
+        }
+    }
+
+    function clearMeasurements() {
+        measurePoints = [];
+        if (measureGroup) {
+            scene.remove(measureGroup);
+            measureGroup.traverse((child) => {
+                if (child.geometry) child.geometry.dispose();
+                if (child.material) child.material.dispose();
+            });
+            measureGroup = null;
+        }
+        const readout = document.getElementById('measureReadout');
+        if (readout) {
+            readout.textContent = measureMode ? 'Click point 1 on mesh' : 'Click 2 points on mesh';
+        }
+    }
+
+    function toggleMeasureMode() {
+        measureMode = !measureMode;
+        const btn = document.getElementById('measureToggleBtn');
+        if (btn) {
+            btn.textContent = measureMode ? 'Measure: ON' : 'Measure: Off';
+            btn.className = measureMode
+                ? 'btn btn-sm btn-primary flex-fill'
+                : 'btn btn-sm btn-outline-primary flex-fill';
+        }
+        if (renderer && renderer.domElement) {
+            renderer.domElement.style.cursor = measureMode ? 'crosshair' : 'grab';
+        }
+        if (!measureMode) {
+            clearMeasurements();
+        } else {
+            document.getElementById('measureReadout').textContent = 'Click point 1 on mesh';
+        }
+    }
+
+    function onViewportMeasureClick(event) {
+        if (!measureMode || !mesh || !renderer || !camera) return;
+        const rect = renderer.domElement.getBoundingClientRect();
+        const ndc = new THREE.Vector2(
+            ((event.clientX - rect.left) / rect.width) * 2 - 1,
+            -((event.clientY - rect.top) / rect.height) * 2 + 1
+        );
+        measureRaycaster.setFromCamera(ndc, camera);
+        const hits = measureRaycaster.intersectObject(mesh, false);
+        if (!hits.length) return;
+
+        if (measurePoints.length >= 2) {
+            clearMeasurements();
+        }
+        const ptWorld = hits[0].point.clone();
+        const ptLocal = mesh.worldToLocal(ptWorld.clone());
+        measurePoints.push({ world: ptWorld, local: ptLocal });
+
+        if (!measureGroup) {
+            measureGroup = new THREE.Group();
+            scene.add(measureGroup);
+        }
+        const box = new THREE.Box3().setFromObject(mesh);
+        const radius = Math.max(box.getSize(new THREE.Vector3()).length() * 0.015, 0.4);
+        const pinGeom = new THREE.SphereGeometry(radius, 14, 14);
+        const pinColor = measurePoints.length === 1 ? 0xef4444 : 0x06b6d4;
+        const pinMat = new THREE.MeshBasicMaterial({ color: pinColor, depthTest: false });
+        const pin = new THREE.Mesh(pinGeom, pinMat);
+        pin.position.copy(ptWorld);
+        pin.renderOrder = 999;
+        measureGroup.add(pin);
+
+        const readout = document.getElementById('measureReadout');
+        if (measurePoints.length === 1) {
+            readout.textContent = 'Point 1 set — click point 2';
+        } else {
+            const a = measurePoints[0];
+            const b = measurePoints[1];
+            const lineGeom = new THREE.BufferGeometry().setFromPoints([a.world, b.world]);
+            const lineMat = new THREE.LineBasicMaterial({ color: 0xfacc15, depthTest: false });
+            const line = new THREE.Line(lineGeom, lineMat);
+            line.renderOrder = 998;
+            measureGroup.add(line);
+
+            const dist = a.local.distanceTo(b.local);
+            const dx = Math.abs(b.local.x - a.local.x);
+            const dy = Math.abs(b.local.y - a.local.y);
+            const dz = Math.abs(b.local.z - a.local.z);
+            readout.innerHTML = `<strong>${dist.toFixed(2)} mm</strong> (ΔX ${dx.toFixed(1)}, ΔY ${dy.toFixed(1)}, ΔZ ${dz.toFixed(1)})`;
+        }
+    }
+
     function changeMaterial() {
         if (!mesh) return;
         const oldMat = mesh.material;
@@ -949,6 +1156,11 @@
         document.getElementById('applyHollowBtn').addEventListener('click', applyViewerHollow);
         document.getElementById('applySmoothBtn').addEventListener('click', applyViewerSmooth);
         document.getElementById('exportMeshBtn').addEventListener('click', applyViewerExport);
+        document.getElementById('applyWallThicknessBtn').addEventListener('click', applyViewerWallThickness);
+        document.getElementById('applyDecimateBtn').addEventListener('click', applyViewerDecimate);
+        document.getElementById('measureToggleBtn').addEventListener('click', toggleMeasureMode);
+        document.getElementById('measureClearBtn').addEventListener('click', clearMeasurements);
+        renderer.domElement.addEventListener('click', onViewportMeasureClick);
         document.getElementById('clipAxisSelect').addEventListener('change', updateClippingPlane);
         document.getElementById('clipPositionSlider').addEventListener('input', updateClippingPlane);
 

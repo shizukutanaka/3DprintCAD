@@ -102,6 +102,7 @@ def parse_gcode_toolpaths(
     current_layer_z = 0.0
 
     layers_map: Dict[int, Dict[str, Any]] = {}
+    layer_z_from_extrusion: Dict[int, bool] = {}
     z_to_layer: Dict[float, int] = {}
 
     min_x = math.inf
@@ -256,6 +257,9 @@ def parse_gcode_toolpaths(
 
             if stored_segments < max_segments:
                 layer = _get_or_create_layer(current_layer_idx, current_layer_z)
+                if not layer_z_from_extrusion.get(current_layer_idx):
+                    layer["z"] = round(nz, 3)
+                    layer_z_from_extrusion[current_layer_idx] = True
                 layer[cat].append([
                     round(x, 3), round(y, 3), round(z, 3),
                     round(nx, 3), round(ny, 3), round(nz, 3),
@@ -269,7 +273,7 @@ def parse_gcode_toolpaths(
                 total_travel_distance_mm += dist_3d
                 segment_counts["travel"] += 1
                 if include_travel and stored_segments < max_segments:
-                    layer = _get_or_create_layer(current_layer_idx, current_layer_z or nz)
+                    layer = _get_or_create_layer(current_layer_idx, nz)
                     layer["travel"].append([
                         round(x, 3), round(y, 3), round(z, 3),
                         round(nx, 3), round(ny, 3), round(nz, 3),

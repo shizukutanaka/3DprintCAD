@@ -136,6 +136,12 @@ class TestWebAPI3DWorkflows:
         assert ar_data["success"] is True
         assert ar_data["repaired"] is True
         assert ar_data["improvement"]["issues_after"] < ar_data["improvement"]["issues_before"]
+        dl_rep = web_client.get(
+            f"/results/{up_data['file_id']}_repaired.stl",
+            environ_base={"REMOTE_ADDR": "10.2.0.3"},
+        )
+        assert dl_rep.status_code == 200
+        assert len(dl_rep.data) > 0
 
     def test_batch_endpoint(self, web_client, valid_cube_mesh, broken_cube_mesh):
         resp = web_client.post(
@@ -198,6 +204,8 @@ class TestWebAPI3DWorkflows:
         assert data["success"] is True
         assert data["analysis_result"]["converged"] is True
         assert data["analysis_result"]["max_displacement"] > 0.0
+        assert data["analysis_result"]["max_stress"] > 0.0
+        assert data["analysis_result"]["max_strain"] > 0.0
         assert data["material_used"] == "steel"
 
     def test_ai_generate_and_chat_endpoints(self, web_client):

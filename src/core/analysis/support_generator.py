@@ -1,11 +1,13 @@
 """Dynamic support structure generation for 3D printing."""
 
 from __future__ import annotations
-from dataclasses import dataclass, field
-from typing import List, Optional, Tuple, Dict, Any
-from enum import Enum
+
 import logging
 import time
+from dataclasses import dataclass, field
+from enum import Enum
+from typing import Any, Dict, List, Optional, Tuple
+
 import numpy as np
 import trimesh
 from scipy.spatial import KDTree
@@ -14,6 +16,7 @@ from scipy.spatial.distance import cdist
 
 class SupportType(Enum):
     """Types of support structures."""
+
     TREE = "tree"
     GRID = "grid"
     CONTOUR = "contour"
@@ -23,6 +26,7 @@ class SupportType(Enum):
 
 class SupportPattern(Enum):
     """Support pattern styles."""
+
     LINES = "lines"
     HONEYCOMB = "honeycomb"
     TRIANGULAR = "triangular"
@@ -33,6 +37,7 @@ class SupportPattern(Enum):
 @dataclass
 class SupportSettings:
     """Settings for support generation."""
+
     support_type: SupportType = SupportType.ADAPTIVE
     pattern: SupportPattern = SupportPattern.HONEYCOMB
     support_angle: float = 45.0  # degrees
@@ -44,11 +49,13 @@ class SupportSettings:
     remove_overhang: bool = True
     optimize_for_material: bool = True
     optimize_for_speed: bool = False
+    exclude_bed_and_vertical: bool = False
 
 
 @dataclass
 class SupportResult:
     """Result of support generation."""
+
     success: bool
     support_mesh: Optional[trimesh.Trimesh]
     support_points: List[np.ndarray]
@@ -86,8 +93,17 @@ class SupportGenerator:
         operations_performed = []
 
         try:
+            # If the mesh extends below the build plate (e.g. origin-centered STL),
+            # shift a copy onto z=0 so support pillars rest cleanly on the build plate.
+            working_mesh = mesh
+            if mesh is not None and len(mesh.vertices) > 0 and mesh.bounds is not None:
+                min_z = float(mesh.bounds[0][2])
+                if min_z < -1e-9:
+                    working_mesh = mesh.copy()
+                    working_mesh.apply_translation([0.0, 0.0, -min_z])
+
             # Step 1: Analyze overhangs
-            overhang_faces, overhang_normals = self._analyze_overhangs(mesh)
+            overhang_faces, overhang_normals = self._analyze_overhangs(working_mesh)
             operations_performed.append("overhang_analysis")
 
             if len(overhang_faces) == 0:
@@ -100,15 +116,17 @@ class SupportGenerator:
                     support_area=0.0,
                     overhang_area=0.0,
                     generation_time=time.time() - start_time,
-                    operations_performed=operations_performed
+                    operations_performed=operations_performed,
                 )
 
             # Step 2: Generate support points
-            support_points = self._generate_support_points(mesh, overhang_faces, overhang_normals)
+            support_points = self._generate_support_points(
+                working_mesh, overhang_faces, overhang_normals
+            )
             operations_performed.append("support_point_generation")
 
             # Step 3: Create support structures
-            support_mesh = self._create_support_mesh(mesh, support_points)
+            support_mesh = self._create_support_mesh(working_mesh, support_points)
             operations_performed.append("support_mesh_creation")
 
             # Step 4: Optimize supports if requested
@@ -119,7 +137,7 @@ class SupportGenerator:
             # Step 5: Calculate metrics
             support_volume = self._calculate_volume(support_mesh) if support_mesh else 0.0
             support_area = self._calculate_area(support_mesh) if support_mesh else 0.0
-            overhang_area = sum(mesh.area_faces[i] for i in overhang_faces)
+            overhang_area = sum(working_mesh.area_faces[i] for i in overhang_faces)
 
             generation_time = time.time() - start_time
 
@@ -131,7 +149,7 @@ class SupportGenerator:
                 support_area=support_area,
                 overhang_area=overhang_area,
                 generation_time=generation_time,
-                operations_performed=operations_performed
+                operations_performed=operations_performed,
             )
 
         except Exception as e:
@@ -146,7 +164,7 @@ class SupportGenerator:
                 support_area=0.0,
                 overhang_area=0.0,
                 generation_time=generation_time,
-                operations_performed=operations_performed
+                operations_performed=operations_performed,
             )
 
     def _analyze_overhangs(self, mesh: trimesh.Trimesh) -> Tuple[List[int], List[np.ndarray]]:
@@ -154,23 +172,34 @@ class SupportGenerator:
         overhang_faces = []
         overhang_normals = []
 
-        # Convert support angle to radians
+        if self.settings.exclude_bed_and_vertical:
+            # Strict physical 3D-printing overhang detection:
+            # only downward-facing faces steeper than support_angle above the build plate.
+            z_threshold = -float(np.sin(np.radians(self.settings.support_angle)))
+            bed_z_tolerance = 0.25
+            for i, normal in enumerate(mesh.face_normals):
+                if float(normal[2]) < z_threshold:
+                    face_verts = mesh.vertices[mesh.faces[i]]
+                    if float(np.max(face_verts[:, 2])) <= bed_z_tolerance:
+                        continue
+                    overhang_faces.append(i)
+                    overhang_normals.append(normal)
+            return overhang_faces, overhang_normals
+
+        # Legacy angle-from-vertical check preserved for backward compatibility
         support_angle_rad = np.radians(self.settings.support_angle)
-
         for i, normal in enumerate(mesh.face_normals):
-            # Check if face normal is pointing downward beyond support angle
-            z_component = normal[2]
+            z_component = float(normal[2])
             angle_from_vertical = np.arccos(max(-1.0, min(1.0, z_component)))
-
             if angle_from_vertical > support_angle_rad:
                 overhang_faces.append(i)
                 overhang_normals.append(normal)
 
         return overhang_faces, overhang_normals
 
-    def _generate_support_points(self, mesh: trimesh.Trimesh,
-                               overhang_faces: List[int],
-                               overhang_normals: List[np.ndarray]) -> List[np.ndarray]:
+    def _generate_support_points(
+        self, mesh: trimesh.Trimesh, overhang_faces: List[int], overhang_normals: List[np.ndarray]
+    ) -> List[np.ndarray]:
         """Generate support contact points on overhang areas."""
         support_points = []
 
@@ -226,8 +255,11 @@ class SupportGenerator:
 
             # Find nearby points
             distances = cdist([current_point], points_array[remaining_indices])
-            nearby_indices = [remaining_indices[i] for i in range(len(distances[0]))
-                            if distances[0][i] <= threshold]
+            nearby_indices = [
+                remaining_indices[i]
+                for i in range(len(distances[0]))
+                if distances[0][i] <= threshold
+            ]
 
             # Average nearby points
             cluster_points = points_array[nearby_indices]
@@ -240,8 +272,9 @@ class SupportGenerator:
 
         return clustered_points
 
-    def _create_support_mesh(self, mesh: trimesh.Trimesh,
-                           support_points: List[np.ndarray]) -> Optional[trimesh.Trimesh]:
+    def _create_support_mesh(
+        self, mesh: trimesh.Trimesh, support_points: List[np.ndarray]
+    ) -> Optional[trimesh.Trimesh]:
         """Create mesh from support points."""
         if not support_points:
             return None
@@ -258,8 +291,9 @@ class SupportGenerator:
         else:  # MINIMAL
             return self._create_minimal_supports(mesh, support_points)
 
-    def _create_tree_supports(self, mesh: trimesh.Trimesh,
-                            support_points: List[np.ndarray]) -> trimesh.Trimesh:
+    def _create_tree_supports(
+        self, mesh: trimesh.Trimesh, support_points: List[np.ndarray]
+    ) -> trimesh.Trimesh:
         """Create tree-like support structures."""
         # Collapse points that share an (x, y) axis, keeping only the
         # tallest: a vertical pillar up to the highest contact already
@@ -325,25 +359,20 @@ class SupportGenerator:
 
                 # Side faces (two triangles per quad, wound outward)
                 support_faces.append(
-                    [start_idx + j, start_idx + next_j,
-                     start_idx + segments + next_j]
+                    [start_idx + j, start_idx + next_j, start_idx + segments + next_j]
                 )
                 support_faces.append(
-                    [start_idx + j, start_idx + segments + next_j,
-                     start_idx + segments + j]
+                    [start_idx + j, start_idx + segments + next_j, start_idx + segments + j]
                 )
 
             # Bottom cap (triangle fan, wound downward)
             for k in range(1, segments - 1):
-                support_faces.append(
-                    [start_idx, start_idx + k + 1, start_idx + k]
-                )
+                support_faces.append([start_idx, start_idx + k + 1, start_idx + k])
 
             # Top cap (triangle fan, wound upward)
             for k in range(1, segments - 1):
                 support_faces.append(
-                    [start_idx + segments, start_idx + segments + k,
-                     start_idx + segments + k + 1]
+                    [start_idx + segments, start_idx + segments + k, start_idx + segments + k + 1]
                 )
 
         if not support_vertices:
@@ -357,27 +386,31 @@ class SupportGenerator:
 
         return trimesh.Trimesh(vertices=support_vertices, faces=support_faces)
 
-    def _create_grid_supports(self, mesh: trimesh.Trimesh,
-                            support_points: List[np.ndarray]) -> trimesh.Trimesh:
+    def _create_grid_supports(
+        self, mesh: trimesh.Trimesh, support_points: List[np.ndarray]
+    ) -> trimesh.Trimesh:
         """Create grid-based support structures."""
         # Simplified grid support implementation
         # For now, return tree supports as fallback
         return self._create_tree_supports(mesh, support_points)
 
-    def _create_contour_supports(self, mesh: trimesh.Trimesh,
-                               support_points: List[np.ndarray]) -> trimesh.Trimesh:
+    def _create_contour_supports(
+        self, mesh: trimesh.Trimesh, support_points: List[np.ndarray]
+    ) -> trimesh.Trimesh:
         """Create contour-based support structures."""
         # Simplified contour support implementation
         return self._create_tree_supports(mesh, support_points)
 
-    def _create_adaptive_supports(self, mesh: trimesh.Trimesh,
-                                support_points: List[np.ndarray]) -> trimesh.Trimesh:
+    def _create_adaptive_supports(
+        self, mesh: trimesh.Trimesh, support_points: List[np.ndarray]
+    ) -> trimesh.Trimesh:
         """Create adaptive support structures based on geometry."""
         # Adaptive supports combine multiple strategies
         return self._create_tree_supports(mesh, support_points)
 
-    def _create_minimal_supports(self, mesh: trimesh.Trimesh,
-                               support_points: List[np.ndarray]) -> trimesh.Trimesh:
+    def _create_minimal_supports(
+        self, mesh: trimesh.Trimesh, support_points: List[np.ndarray]
+    ) -> trimesh.Trimesh:
         """Create minimal support structures."""
         # Create only essential supports
         return self._create_tree_supports(mesh, support_points)
@@ -405,9 +438,11 @@ class SupportGenerator:
         return mesh.area
 
 
-def generate_supports(mesh: trimesh.Trimesh,
-                     support_type: SupportType = SupportType.ADAPTIVE,
-                     settings: SupportSettings = None) -> SupportResult:
+def generate_supports(
+    mesh: trimesh.Trimesh,
+    support_type: SupportType = SupportType.ADAPTIVE,
+    settings: SupportSettings = None,
+) -> SupportResult:
     """
     Convenience function for support generation.
 
@@ -426,3 +461,123 @@ def generate_supports(mesh: trimesh.Trimesh,
 
     generator = SupportGenerator(settings)
     return generator.generate_supports(mesh)
+
+
+@dataclass
+class OrientationResult:
+    """Result of automatic 3D print build-plate orientation optimization."""
+
+    oriented_mesh: trimesh.Trimesh
+    orientation_name: str
+    rotation_deg: Tuple[float, float, float]
+    before_overhang_area: float
+    after_overhang_area: float
+    overhang_reduction_pct: float
+    before_bed_contact_area: float
+    after_bed_contact_area: float
+    before_height: float
+    after_height: float
+    improved: bool
+
+
+def _evaluate_orientation_metrics(
+    mesh: trimesh.Trimesh,
+    support_angle: float = 45.0,
+) -> Tuple[float, float, float]:
+    """Return (overhang_area, bed_contact_area, z_height) for a mesh resting at z_min == 0."""
+    if mesh is None or len(mesh.faces) == 0:
+        return 0.0, 0.0, 0.0
+
+    z_threshold = -float(np.sin(np.radians(support_angle)))
+    bed_tol = 0.25
+    overhang_area = 0.0
+    bed_contact_area = 0.0
+    areas = mesh.area_faces
+    normals = mesh.face_normals
+    verts = mesh.vertices
+    faces = mesh.faces
+
+    for i in range(len(faces)):
+        nz = float(normals[i][2])
+        if nz < z_threshold:
+            face_max_z = float(np.max(verts[faces[i], 2]))
+            if face_max_z <= bed_tol:
+                if nz < -0.95:
+                    bed_contact_area += float(areas[i])
+            else:
+                overhang_area += float(areas[i])
+
+    z_height = float(mesh.bounds[1][2] - mesh.bounds[0][2]) if mesh.bounds is not None else 0.0
+    return overhang_area, bed_contact_area, z_height
+
+
+def auto_orient_mesh(
+    mesh: trimesh.Trimesh,
+    support_angle: float = 45.0,
+) -> OrientationResult:
+    """Evaluate 6 canonical print orientations and pick the one minimizing overhangs."""
+    candidates = [
+        ("Original", (0.0, 0.0, 0.0)),
+        ("Flipped 180° (X)", (180.0, 0.0, 0.0)),
+        ("Rotated +90° (X)", (90.0, 0.0, 0.0)),
+        ("Rotated -90° (X)", (-90.0, 0.0, 0.0)),
+        ("Rotated +90° (Y)", (0.0, 90.0, 0.0)),
+        ("Rotated -90° (Y)", (0.0, -90.0, 0.0)),
+    ]
+
+    def _prepare(rot_deg: Tuple[float, float, float]) -> trimesh.Trimesh:
+        m = mesh.copy()
+        rx, ry, rz = rot_deg
+        if rx != 0.0:
+            m.apply_transform(trimesh.transformations.rotation_matrix(np.radians(rx), [1, 0, 0]))
+        if ry != 0.0:
+            m.apply_transform(trimesh.transformations.rotation_matrix(np.radians(ry), [0, 1, 0]))
+        if rz != 0.0:
+            m.apply_transform(trimesh.transformations.rotation_matrix(np.radians(rz), [0, 0, 1]))
+        if m.bounds is not None:
+            min_z = float(m.bounds[0][2])
+            if abs(min_z) > 1e-9:
+                m.apply_translation([0.0, 0.0, -min_z])
+        return m
+
+    def _score(overhang: float, bed_contact: float, height: float) -> float:
+        return overhang * 10.0 - bed_contact * 0.5 + height * 0.1
+
+    base_mesh = _prepare((0.0, 0.0, 0.0))
+    before_oh, before_bed, before_h = _evaluate_orientation_metrics(base_mesh, support_angle)
+    best_score = _score(before_oh, before_bed, before_h)
+    best_name = "Original"
+    best_rot = (0.0, 0.0, 0.0)
+    best_mesh = base_mesh
+    best_metrics = (before_oh, before_bed, before_h)
+
+    for name, rot_deg in candidates[1:]:
+        cand_mesh = _prepare(rot_deg)
+        oh, bed, h = _evaluate_orientation_metrics(cand_mesh, support_angle)
+        score = _score(oh, bed, h)
+        if score < best_score - 1e-6:
+            best_score = score
+            best_name = name
+            best_rot = rot_deg
+            best_mesh = cand_mesh
+            best_metrics = (oh, bed, h)
+
+    after_oh, after_bed, after_h = best_metrics
+    if before_oh > 1e-9:
+        reduction_pct = max(0.0, min(100.0, (before_oh - after_oh) / before_oh * 100.0))
+    else:
+        reduction_pct = 0.0
+
+    return OrientationResult(
+        oriented_mesh=best_mesh,
+        orientation_name=best_name,
+        rotation_deg=best_rot,
+        before_overhang_area=before_oh,
+        after_overhang_area=after_oh,
+        overhang_reduction_pct=reduction_pct,
+        before_bed_contact_area=before_bed,
+        after_bed_contact_area=after_bed,
+        before_height=before_h,
+        after_height=after_h,
+        improved=(best_name != "Original"),
+    )

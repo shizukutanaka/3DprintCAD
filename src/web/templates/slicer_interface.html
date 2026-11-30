@@ -72,9 +72,17 @@
                                     <label for="layer-height" class="form-label">Layer Height (mm)</label>
                                     <input type="number" class="form-control" id="layer-height" value="0.2" step="0.05" min="0.05" max="1.0">
                                 </div>
-                                <div class="form-check">
+                                <div class="form-check mb-3">
                                     <input class="form-check-input" type="checkbox" id="adaptive-layers">
-                                    <label class="form-check-label" for="adaptive-layers">Adaptive Layers</label>
+                                    <label class="form-check-label" for="adaptive-layers">Adaptive Layer Height (0.10–0.28 mm)</label>
+                                </div>
+                                <div class="form-group">
+                                    <label for="adhesion-type" class="form-label">Bed Adhesion</label>
+                                    <select class="form-select" id="adhesion-type">
+                                        <option value="none" selected>None</option>
+                                        <option value="skirt">Skirt (2 loops)</option>
+                                        <option value="brim">Brim (5 mm)</option>
+                                    </select>
                                 </div>
                             </div>
                         </div>
@@ -105,9 +113,10 @@
                                 <div class="form-group">
                                     <label for="infill-pattern" class="form-label">Infill Pattern</label>
                                     <select class="form-select" id="infill-pattern">
-                                        <option value="gyroid" selected>Gyroid</option>
-                                        <option value="cubic">Cubic</option>
+                                        <option value="gyroid" selected>Gyroid TPMS (3D)</option>
+                                        <option value="honeycomb">Honeycomb</option>
                                         <option value="grid">Grid</option>
+                                        <option value="rectilinear">Rectilinear</option>
                                     </select>
                                 </div>
                             </div>
@@ -824,6 +833,11 @@
             const payload = {
                 layer_height: parseFloat(document.getElementById('layer-height').value || '0.2'),
                 adaptive_layers: document.getElementById('adaptive-layers').checked,
+                adaptive_min_mm: 0.10,
+                adaptive_max_mm: 0.28,
+                adhesion_type: document.getElementById('adhesion-type').value || 'none',
+                brim_width_mm: 5.0,
+                skirt_loops: 2,
                 perimeter_count: parseInt(document.getElementById('wall-lines').value || '3', 10),
                 infill_density: parseFloat(document.getElementById('infill-density').value || '20'),
                 infill_pattern: document.getElementById('infill-pattern').value || 'gyroid',
@@ -833,14 +847,16 @@
                 retraction_enabled: document.getElementById('retraction').checked
             };
 
-            const resp = await axios.post(`/api/slice/${currentFileId}`, payload);
+            const resp = await axios.post(`/api/slicer/advanced-slice/${currentFileId}`, payload);
             const data = resp.data;
-            const mins = (Number(data.print_time_hours || 0) * 60).toFixed(1);
-            const grams = Number(data.material_grams || 0).toFixed(2);
+            const sr = data.slicing_result || {};
+            const mins = Number(sr.estimated_time_minutes || 0).toFixed(1);
+            const grams = Number(sr.material_grams || 0).toFixed(2);
+            const gcodeUrl = data.download_url || data.gcode_url;
 
             document.getElementById('statPrintTime').textContent = `${mins} min`;
             document.getElementById('statMaterial').textContent = `${grams} g`;
-            document.getElementById('statLayers').textContent = String(data.total_layers || 0);
+            document.getElementById('statLayers').textContent = String(sr.total_layers || 0);
             document.getElementById('statGcodeLines').textContent = data.gcode_lines
                 ? Number(data.gcode_lines).toLocaleString()
                 : '-';
@@ -856,13 +872,23 @@
                 updateLayerPreview(slider.value);
             }
 
-            if (data.gcode_url) {
-                exportBtn.setAttribute('href', data.gcode_url);
+            const modeBadges = [
+                `Infill: ${sr.infill_pattern || payload.infill_pattern}`,
+                sr.adaptive_layers
+                    ? `Adaptive ${sr.min_layer_height_mm}–${sr.max_layer_height_mm} mm`
+                    : `Fixed ${payload.layer_height} mm`,
+                sr.adhesion_type && sr.adhesion_type !== 'none'
+                    ? `${sr.adhesion_type} (${sr.adhesion_loops || 0} loops)`
+                    : 'No adhesion'
+            ].join(' · ');
+
+            if (gcodeUrl) {
+                exportBtn.setAttribute('href', gcodeUrl);
                 exportBtn.classList.remove('disabled');
                 exportBtn.removeAttribute('aria-disabled');
-                statusEl.innerHTML = '<div class="alert alert-success py-1 px-2 mb-0"><small>Slicing complete. Loading 3D G-code toolpaths...</small></div>';
-                await loadGcodeToolpathsFromUrl(data.gcode_url);
-                statusEl.innerHTML = '<div class="alert alert-success py-1 px-2 mb-0"><small>Slicing complete. 3D G-code toolpaths ready.</small></div>';
+                statusEl.innerHTML = `<div class="alert alert-success py-1 px-2 mb-0"><small>Slicing complete (${modeBadges}). Loading 3D G-code toolpaths...</small></div>`;
+                await loadGcodeToolpathsFromUrl(gcodeUrl);
+                statusEl.innerHTML = `<div class="alert alert-success py-1 px-2 mb-0"><small>Slicing complete (${modeBadges}). 3D G-code toolpaths ready.</small></div>`;
             } else {
                 statusEl.innerHTML = '<div class="alert alert-warning py-1 px-2 mb-0"><small>Sliced, but G-code file was not generated.</small></div>';
             }

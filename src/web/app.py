@@ -245,6 +245,9 @@ def create_app(config_name='development'):
     from .materials_workflow_api import materials_workflow_bp
     app.register_blueprint(materials_workflow_bp, url_prefix='/api')
 
+    from .slicer_advanced_api import slicer_advanced_bp
+    app.register_blueprint(slicer_advanced_bp, url_prefix='/api')
+
     # Initialize CDN helpers for templates
     from .cdn_helpers import init_cdn_helpers
     init_cdn_helpers(app)

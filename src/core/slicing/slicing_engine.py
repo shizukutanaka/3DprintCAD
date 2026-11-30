@@ -152,6 +152,12 @@ class SliceSettings:
     arc_fitting: bool = False
     resolution: float = 0.05
     variable_layer_height: bool = False
+    # Bed adhesion settings (Layer 0)
+    adhesion_type: str = "none"  # "none", "skirt", "brim"
+    brim_width_mm: float = 5.0
+    skirt_loops: int = 2
+    skirt_distance_mm: float = 3.0
+
     mold_mode: bool = False
     spiral_vase: bool = False
     smooth_spiralized_contours: bool = True
@@ -180,6 +186,7 @@ class LayerData:
     travel_moves: List[List[Tuple[float, float]]]
     layer_time_estimate: float
     material_used_mm3: float
+    adhesion_paths: List[List[Tuple[float, float]]] = field(default_factory=list)
 
 
 @dataclass
@@ -305,12 +312,17 @@ class SlicingEngine:
 
         # Adaptive or fixed layers
         if self.settings.adaptive_layers:
-            while current_z < max_z:
-                # Calculate optimal layer height based on surface angle
+            while current_z < max_z - 1e-4:
                 optimal_height = self._calculate_adaptive_height(current_z)
-                current_z += optimal_height
-                if current_z <= max_z:
-                    layer_heights.append((current_z, optimal_height))
+                next_z = current_z + optimal_height
+                if next_z <= max_z:
+                    layer_heights.append((next_z, optimal_height))
+                    current_z = next_z
+                else:
+                    remaining = max_z - current_z
+                    if remaining > 0.01:
+                        layer_heights.append((max_z, remaining))
+                    break
         else:
             # Fixed layer height
             while current_z < max_z:
@@ -326,36 +338,37 @@ class SlicingEngine:
         return layer_heights
 
     def _calculate_adaptive_height(self, z: float) -> float:
-        """Calculate adaptive layer height based on surface angle."""
-        # Sample surface normals at this height
+        """Calculate adaptive layer height from 3D mesh surface slope (|n_z|) in the Z band."""
+        min_h = max(0.04, float(self.settings.adaptive_layer_height_min))
+        max_h = max(min_h, float(self.settings.adaptive_layer_height_max))
+        if self.mesh is None or len(self.mesh.faces) == 0:
+            return float(self.settings.layer_height)
+
         try:
-            section = self.mesh.section(plane_origin=[0, 0, z],
-                                       plane_normal=[0, 0, 1])
-            if section:
-                # Analyze surface angles
-                max_angle = 0
-                for path in section.discrete:
-                    if len(path) > 1:
-                        for i in range(len(path) - 1):
-                            dx = path[i+1][0] - path[i][0]
-                            dy = path[i+1][1] - path[i][1]
-                            angle = np.arctan2(dy, dx)
-                            max_angle = max(max_angle, abs(angle))
+            verts = np.asarray(self.mesh.vertices, dtype=np.float64)
+            faces = np.asarray(self.mesh.faces, dtype=np.int64)
+            tri_z = verts[faces, 2]
+            z_lo = float(z)
+            z_hi = float(z + max_h)
+            tri_min_z = np.min(tri_z, axis=1)
+            tri_max_z = np.max(tri_z, axis=1)
+            band_mask = (tri_max_z >= z_lo) & (tri_min_z <= z_hi)
+            if not np.any(band_mask):
+                return max_h
 
-                # Map angle to layer height
-                if max_angle > np.pi / 3:  # 60 degrees
-                    return self.settings.adaptive_layer_height_min
-                elif max_angle < np.pi / 6:  # 30 degrees
-                    return self.settings.adaptive_layer_height_max
-                else:
-                    # Linear interpolation
-                    t = (max_angle - np.pi/6) / (np.pi/3 - np.pi/6)
-                    return (self.settings.adaptive_layer_height_min * t +
-                           self.settings.adaptive_layer_height_max * (1-t))
-        except:
-            pass
+            normals = np.asarray(self.mesh.face_normals[band_mask], dtype=np.float64)
+            abs_nz = np.abs(normals[:, 2])
+            # Vertical walls (|n_z| <= 0.05) and flat horizontal caps (|n_z| >= 0.995)
+            # have zero stair-stepping; shallow sloped/curved surfaces need fine layers.
+            sloped = abs_nz[(abs_nz > 0.05) & (abs_nz < 0.995)]
+            if sloped.size == 0:
+                return max_h
 
-        return self.settings.layer_height
+            # Higher |n_z| (shallower slope, e.g. dome top) -> finer layer height
+            slope_severity = float(np.clip(np.percentile(sloped, 85), 0.0, 1.0))
+            return float(max_h - (max_h - min_h) * slope_severity)
+        except Exception:
+            return float(self.settings.layer_height)
 
     def _slice_at_height(self, z: float, layer_height: float, is_first: bool) -> LayerData:
         """Generate slice data at specific height."""
@@ -385,6 +398,10 @@ class SlicingEngine:
                 for path in section.discrete:
                     path_2d = [(p[0], p[1]) for p in path]
                     paths_2d.append(path_2d)
+
+                # Generate bed adhesion (skirt or brim) on the first layer
+                if is_first:
+                    layer_data.adhesion_paths = self._generate_adhesion_paths(paths_2d)
 
                 # Generate perimeters
                 perimeters = self._generate_perimeters(paths_2d)
@@ -598,38 +615,180 @@ class SlicingEngine:
 
         return lines
 
+    def _generate_adhesion_paths(
+        self, paths: List[List[Tuple[float, float]]]
+    ) -> List[List[Tuple[float, float]]]:
+        """Generate Layer-0 skirt or brim exterior offset loops for bed adhesion."""
+        adhesion_mode = (self.settings.adhesion_type or "none").strip().lower()
+        if adhesion_mode not in ("skirt", "brim"):
+            return []
+
+        polys = []
+        for path in paths:
+            if len(path) >= 3:
+                try:
+                    poly = Polygon(path)
+                    if not poly.is_valid:
+                        poly = poly.buffer(0)
+                    if not poly.is_empty and poly.area > 1e-4:
+                        polys.append(poly)
+                except Exception:
+                    continue
+        if not polys:
+            return []
+
+        footprint = unary_union(polys)
+        line_w = max(0.25, float(self.settings.perimeter_width))
+        if adhesion_mode == "brim":
+            brim_w = max(line_w, float(self.settings.brim_width_mm))
+            n_loops = max(1, min(30, int(round(brim_w / line_w))))
+            start_offset = line_w
+        else:
+            n_loops = max(1, min(10, int(self.settings.skirt_loops)))
+            start_offset = max(1.0, float(self.settings.skirt_distance_mm))
+
+        adhesion_paths: List[List[Tuple[float, float]]] = []
+        for i in range(n_loops):
+            offset = start_offset + i * line_w
+            try:
+                buffered = footprint.buffer(offset, join_style=2)
+                if buffered.is_empty:
+                    continue
+                geoms = list(buffered.geoms) if hasattr(buffered, "geoms") else [buffered]
+                for g in geoms:
+                    coords = list(g.exterior.coords)
+                    if len(coords) >= 3:
+                        adhesion_paths.append([(float(x), float(y)) for x, y in coords])
+            except Exception:
+                continue
+
+        return adhesion_paths
+
     def _generate_gyroid_infill(self, area: Polygon, spacing: float, z: float) -> List[List[Tuple[float, float]]]:
-        """Generate gyroid infill pattern."""
-        lines = []
-        bounds = area.bounds
+        """Generate true 3D Gyroid TPMS iso-contours at height z via marching squares."""
+        from shapely.geometry import LineString, MultiLineString
 
-        # Gyroid equation: sin(x) * cos(y) + sin(y) * cos(z) + sin(z) * cos(x) = 0
-        # We'll approximate with a wave pattern
+        minx, miny, maxx, maxy = area.bounds
+        width = maxx - minx
+        height = maxy - miny
+        if width < 1e-3 or height < 1e-3:
+            return []
 
-        resolution = spacing / 4
+        # Wavelength L scales with requested infill spacing (larger density -> smaller spacing -> tighter waves)
+        wavelength = max(2.4, float(spacing) * 2.2)
+        k = (2.0 * np.pi) / wavelength
 
-        # Generate wave pattern
-        x = bounds[0]
-        while x < bounds[2]:
-            points = []
-            y = bounds[1]
+        # Adaptive marching-squares grid resolution (fast & smooth)
+        step = max(wavelength / 10.0, max(width, height) / 48.0, 0.35)
+        nx = max(6, min(64, int(np.ceil(width / step)) + 1))
+        ny = max(6, min(64, int(np.ceil(height / step)) + 1))
+        xs = np.linspace(minx, maxx, nx)
+        ys = np.linspace(miny, maxy, ny)
+        X, Y = np.meshgrid(xs, ys)
 
-            while y < bounds[3]:
-                # Calculate wave offset based on 3D position
-                wave = np.sin(x / spacing * 2 * np.pi) * np.cos(z / spacing * 2 * np.pi) * spacing / 2
-                point = (x + wave, y)
+        # Exact 3D Gyroid implicit surface: sin(kx)cos(ky) + sin(ky)cos(kz) + sin(kz)cos(kx) = 0
+        cos_kz = float(np.cos(k * z))
+        sin_kz = float(np.sin(k * z))
+        F = np.sin(k * X) * np.cos(k * Y) + np.sin(k * Y) * cos_kz + sin_kz * np.cos(k * X)
 
-                # Check if point is inside area
-                from shapely.geometry import Point
-                if area.contains(Point(point)):
-                    points.append(point)
+        # Extract iso-contour segments (F == 0) from marching-squares cells
+        raw_segments: List[Tuple[Tuple[float, float], Tuple[float, float]]] = []
+        for j in range(ny - 1):
+            y0, y1 = float(ys[j]), float(ys[j + 1])
+            for i in range(nx - 1):
+                v00 = float(F[j, i])
+                v10 = float(F[j, i + 1])
+                v11 = float(F[j + 1, i + 1])
+                v01 = float(F[j + 1, i])
+                if (v00 > 0 and v10 > 0 and v11 > 0 and v01 > 0) or (
+                    v00 <= 0 and v10 <= 0 and v11 <= 0 and v01 <= 0
+                ):
+                    continue
+                x0, x1 = float(xs[i]), float(xs[i + 1])
+                pts: List[Tuple[float, float]] = []
+                # Bottom edge (v00 - v10)
+                if (v00 > 0) != (v10 > 0):
+                    t = v00 / (v00 - v10)
+                    pts.append((x0 + t * (x1 - x0), y0))
+                # Right edge (v10 - v11)
+                if (v10 > 0) != (v11 > 0):
+                    t = v10 / (v10 - v11)
+                    pts.append((x1, y0 + t * (y1 - y0)))
+                # Top edge (v11 - v01)
+                if (v11 > 0) != (v01 > 0):
+                    t = v11 / (v11 - v01)
+                    pts.append((x1 - t * (x1 - x0), y1))
+                # Left edge (v01 - v00)
+                if (v01 > 0) != (v00 > 0):
+                    t = v01 / (v01 - v00)
+                    pts.append((x0, y1 - t * (y1 - y0)))
 
-                y += resolution
+                if len(pts) == 2:
+                    raw_segments.append((pts[0], pts[1]))
+                elif len(pts) == 4:
+                    raw_segments.append((pts[0], pts[1]))
+                    raw_segments.append((pts[2], pts[3]))
 
-            if len(points) > 1:
-                lines.append(points)
+        if not raw_segments:
+            return []
 
-            x += spacing
+        # Chain adjacent segments into continuous polylines before clipping to area
+        def _key(p: Tuple[float, float]) -> Tuple[int, int]:
+            return (int(round(p[0] * 1000)), int(round(p[1] * 1000)))
+
+        adj: Dict[Tuple[int, int], List[int]] = {}
+        for idx, (p0, p1) in enumerate(raw_segments):
+            adj.setdefault(_key(p0), []).append(idx)
+            adj.setdefault(_key(p1), []).append(idx)
+
+        used = [False] * len(raw_segments)
+        polylines: List[List[Tuple[float, float]]] = []
+        for idx in range(len(raw_segments)):
+            if used[idx]:
+                continue
+            used[idx] = True
+            chain = [raw_segments[idx][0], raw_segments[idx][1]]
+            while True:
+                k_end = _key(chain[-1])
+                nxt = None
+                for cand in adj.get(k_end, ()):
+                    if not used[cand]:
+                        nxt = cand
+                        break
+                if nxt is None:
+                    break
+                used[nxt] = True
+                a, b = raw_segments[nxt]
+                chain.append(b if _key(a) == k_end else a)
+            while True:
+                k_start = _key(chain[0])
+                nxt = None
+                for cand in adj.get(k_start, ()):
+                    if not used[cand]:
+                        nxt = cand
+                        break
+                if nxt is None:
+                    break
+                used[nxt] = True
+                a, b = raw_segments[nxt]
+                chain.insert(0, b if _key(a) == k_start else a)
+            if len(chain) >= 2:
+                polylines.append(chain)
+
+        lines: List[List[Tuple[float, float]]] = []
+        for poly in polylines:
+            clipped = area.intersection(LineString(poly))
+            if clipped.is_empty:
+                continue
+            if isinstance(clipped, LineString):
+                coords = list(clipped.coords)
+                if len(coords) >= 2:
+                    lines.append([(float(x), float(y)) for x, y in coords])
+            elif isinstance(clipped, MultiLineString):
+                for part in clipped.geoms:
+                    coords = list(part.coords)
+                    if len(coords) >= 2:
+                        lines.append([(float(x), float(y)) for x, y in coords])
 
         return lines
 

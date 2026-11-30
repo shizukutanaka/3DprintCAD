@@ -362,3 +362,15 @@ class TestAutomationAndSlicing:
         loaded = trimesh.load(io.BytesIO(fetched.data), file_type="stl")
         assert loaded.is_watertight
         assert len(loaded.faces) == len(valid_cube_mesh.faces)
+
+        # Empty-body validation (as called by /viewer live analysis) must use defaults, not None
+        val_empty = web_client.post(
+            f"/api/validate/{file_id}",
+            json={},
+            environ_base={"REMOTE_ADDR": "10.7.0.3"},
+        )
+        assert val_empty.status_code == 200
+        vdata = val_empty.get_json()["validation"]
+        assert vdata["is_valid"] is True
+        assert vdata["mesh_stats"]["is_watertight"] is True
+        assert vdata["mesh_stats"]["volume_mm3"] > 0.0

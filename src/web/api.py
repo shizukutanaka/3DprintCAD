@@ -250,10 +250,13 @@ def validate_mesh(file_id):
 
         sanitized_data = validation_result['sanitized_data']
 
+        min_wall = sanitized_data.get('min_wall_thickness')
+        min_feature = sanitized_data.get('min_feature_size')
+        max_overhang = sanitized_data.get('max_overhang_angle')
         settings = mesh_validator.MeshValidationSettings(
-            min_wall_thickness_mm=sanitized_data.get('min_wall_thickness', 0.8),
-            min_feature_size_mm=sanitized_data.get('min_feature_size', 0.4),
-            support_overhang_angle_deg=sanitized_data.get('max_overhang_angle', 60)
+            min_wall_thickness_mm=0.8 if min_wall is None else float(min_wall),
+            min_feature_size_mm=0.4 if min_feature is None else float(min_feature),
+            support_overhang_angle_deg=60.0 if max_overhang is None else float(max_overhang),
         )
 
         # Find file
@@ -283,6 +286,8 @@ def validate_mesh(file_id):
         validation_payload['mesh_stats'] = {
             'vertex_count': int(len(mesh.vertices)),
             'face_count': int(len(mesh.faces)),
+            'is_watertight': bool(mesh.is_watertight),
+            'volume_mm3': float(abs(mesh.volume)) if mesh.is_volume else 0.0,
         }
 
         return jsonify({

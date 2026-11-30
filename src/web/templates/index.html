@@ -538,7 +538,10 @@
                 : (data.material_used_grams != null ? Number(data.material_used_grams).toFixed(2) : '0.00');
             if (output) {
                 output.style.display = 'block';
-                output.innerHTML = `<div class="alert alert-info py-1 px-2 mb-0"><small>Sliced: ${data.total_layers} layers | Est. time: ${mins} min | Material: ${grams} g</small></div>`;
+                const gcodeLink = data.gcode_url
+                    ? ` <a href="${data.gcode_url}" class="ms-2 fw-semibold" download>Download G-code</a>`
+                    : '';
+                output.innerHTML = `<div class="alert alert-info py-1 px-2 mb-0"><small>Sliced: ${data.total_layers} layers | Est. time: ${mins} min | Material: ${grams} g${gcodeLink}</small></div>`;
             }
             (window.enhancedUI?.showNotification)?.(`スライス完了 (${data.total_layers} 層)`, 'success', 4000);
         } catch (error) {

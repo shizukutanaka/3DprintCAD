@@ -8,23 +8,49 @@
 <style>
     .slicer-grid {
         display: grid;
-        grid-template-columns: 350px 1fr 300px;
+        grid-template-columns: 320px 1fr 300px;
         gap: var(--ds-space-200);
         height: calc(100vh - 150px);
+        min-height: 520px;
     }
     .slicer-column {
         height: 100%;
         display: flex;
         flex-direction: column;
+        min-height: 0;
     }
     .slicer-column .card-body {
         flex-grow: 1;
         overflow-y: auto;
     }
     #preview-container {
-        background: var(--ds-bg-neutral-subtle);
+        background: #1e293b;
         border-radius: var(--ds-border-radius);
         height: 100%;
+        min-height: 440px;
+        position: relative;
+        overflow: hidden;
+    }
+    .layer-slider-bar {
+        position: absolute;
+        left: 16px;
+        right: 16px;
+        bottom: 16px;
+        background: rgba(15, 23, 42, 0.88);
+        color: #f8fafc;
+        border-radius: 8px;
+        padding: 10px 14px;
+        z-index: 10;
+        display: none;
+    }
+    .slicer-toolbar {
+        position: absolute;
+        top: 12px;
+        left: 12px;
+        z-index: 10;
+        display: flex;
+        gap: 8px;
+        align-items: center;
     }
 </style>
 {% endblock %}
@@ -44,7 +70,7 @@
                             <div class="accordion-body">
                                 <div class="form-group mb-3">
                                     <label for="layer-height" class="form-label">Layer Height (mm)</label>
-                                    <input type="number" class="form-control" id="layer-height" value="0.2" step="0.05">
+                                    <input type="number" class="form-control" id="layer-height" value="0.2" step="0.05" min="0.05" max="1.0">
                                 </div>
                                 <div class="form-check">
                                     <input class="form-check-input" type="checkbox" id="adaptive-layers">
@@ -61,27 +87,27 @@
                             <div class="accordion-body">
                                 <div class="form-group mb-3">
                                     <label for="wall-lines" class="form-label">Wall Line Count</label>
-                                    <input type="number" class="form-control" id="wall-lines" value="3">
+                                    <input type="number" class="form-control" id="wall-lines" value="3" min="1" max="10">
                                 </div>
                             </div>
                         </div>
                     </div>
-                     <div class="accordion-item">
+                    <div class="accordion-item">
                         <h2 class="accordion-header" id="h-infill">
                             <button class="accordion-button collapsed" type="button" data-bs-toggle="collapse" data-bs-target="#c-infill">Infill Settings</button>
                         </h2>
                         <div id="c-infill" class="accordion-collapse collapse" data-bs-parent="#slicer-settings-accordion">
                             <div class="accordion-body">
                                 <div class="form-group mb-3">
-                                    <label for="infill-density" class="form-label">Infill Density (%)</label>
+                                    <label for="infill-density" class="form-label">Infill Density (<span id="infill-density-val">20</span>%)</label>
                                     <input type="range" class="form-range" id="infill-density" min="0" max="100" value="20">
                                 </div>
                                 <div class="form-group">
                                     <label for="infill-pattern" class="form-label">Infill Pattern</label>
                                     <select class="form-select" id="infill-pattern">
-                                        <option>Cubic</option>
-                                        <option>Grid</option>
-                                        <option>Gyroid</option>
+                                        <option value="gyroid" selected>Gyroid</option>
+                                        <option value="cubic">Cubic</option>
+                                        <option value="grid">Grid</option>
                                     </select>
                                 </div>
                             </div>
@@ -94,11 +120,11 @@
                         <div id="c-support" class="accordion-collapse collapse" data-bs-parent="#slicer-settings-accordion">
                             <div class="accordion-body">
                                 <div class="form-check form-switch mb-3">
-                                    <input class="form-check-input" type="checkbox" id="generate-support">
+                                    <input class="form-check-input" type="checkbox" id="generate-support" checked>
                                     <label class="form-check-label" for="generate-support">Generate Support</label>
                                 </div>
                                 <div class="form-group">
-                                    <label for="support-angle" class="form-label">Overhang Angle (°)</label>
+                                    <label for="support-angle" class="form-label">Overhang Angle (<span id="support-angle-val">45</span>°)</label>
                                     <input type="range" class="form-range" id="support-angle" min="0" max="90" value="45">
                                 </div>
                             </div>
@@ -112,19 +138,19 @@
                             <div class="accordion-body">
                                 <div class="form-group mb-3">
                                     <label for="print-speed" class="form-label">Print Speed (mm/s)</label>
-                                    <input type="number" class="form-control" id="print-speed" value="50">
+                                    <input type="number" class="form-control" id="print-speed" value="50" min="10" max="300">
                                 </div>
                             </div>
                         </div>
                     </div>
-                     <div class="accordion-item">
+                    <div class="accordion-item">
                         <h2 class="accordion-header" id="h-advanced">
                             <button class="accordion-button collapsed" type="button" data-bs-toggle="collapse" data-bs-target="#c-advanced">Advanced</button>
                         </h2>
                         <div id="c-advanced" class="accordion-collapse collapse" data-bs-parent="#slicer-settings-accordion">
                             <div class="accordion-body">
                                 <div class="form-check form-switch">
-                                    <input class="form-check-input" type="checkbox" id="retraction">
+                                    <input class="form-check-input" type="checkbox" id="retraction" checked>
                                     <label class="form-check-label" for="retraction">Enable Retraction</label>
                                 </div>
                             </div>
@@ -134,30 +160,290 @@
             </div>
         </div>
     </div>
+
     <div class="slicer-column preview-column">
         <div id="preview-container">
-             <!-- 3D preview canvas will be initialized here by JS -->
+            <div class="slicer-toolbar">
+                <input type="file" id="slicerFileInput" accept=".stl" style="display: none;">
+                <button type="button" class="btn btn-sm btn-primary" id="slicerOpenBtn">
+                    <i class="bi bi-folder2-open"></i> Open STL
+                </button>
+                <span id="slicerModelLabel" class="badge bg-secondary">No model loaded</span>
+            </div>
+
+            <div class="layer-slider-bar" id="layerSliderBar">
+                <div class="d-flex justify-content-between small mb-1">
+                    <span>Layer <strong id="currentLayerNum">1</strong> / <span id="totalLayerNum">1</span></span>
+                    <span id="currentLayerMeta">Z = 0.00 mm</span>
+                </div>
+                <input type="range" class="form-range" id="layerSlider" min="0" max="0" value="0">
+            </div>
         </div>
     </div>
+
     <div class="slicer-column stats-column">
         <div class="card card-custom h-100">
             <div class="card-header"><h3 class="h6 mb-0">Print Stats</h3></div>
             <div class="card-body">
-                <dl class="row">
-                    <dt class="col-sm-8">Print Time</dt>
-                    <dd class="col-sm-4 text-end">-</dd>
-                    <dt class="col-sm-8">Material Usage</dt>
-                    <dd class="col-sm-4 text-end">-</dd>
-                    <dt class="col-sm-8">Layer Count</dt>
-                    <dd class="col-sm-4 text-end">-</dd>
+                <dl class="row mb-2">
+                    <dt class="col-sm-7">Print Time</dt>
+                    <dd class="col-sm-5 text-end" id="statPrintTime">-</dd>
+                    <dt class="col-sm-7">Material Usage</dt>
+                    <dd class="col-sm-5 text-end" id="statMaterial">-</dd>
+                    <dt class="col-sm-7">Layer Count</dt>
+                    <dd class="col-sm-5 text-end" id="statLayers">-</dd>
+                    <dt class="col-sm-7">G-code Lines</dt>
+                    <dd class="col-sm-5 text-end" id="statGcodeLines">-</dd>
                 </dl>
+                <div id="slicerStatus" class="mb-3"></div>
                 <hr class="my-3">
                 <div class="d-grid gap-2">
-                    <button class="btn btn-primary-custom">Slice</button>
-                    <button class="btn btn-secondary-custom">Export G-code</button>
+                    <button type="button" class="btn btn-primary-custom" id="sliceRunBtn">
+                        <i class="bi bi-layers"></i> Slice
+                    </button>
+                    <a class="btn btn-secondary-custom disabled" id="exportGcodeBtn" href="#" download aria-disabled="true">
+                        <i class="bi bi-download"></i> Export G-code
+                    </a>
                 </div>
             </div>
         </div>
     </div>
 </div>
+{% endblock %}
+
+{% block extra_js %}
+<script src="{{ url_for('static', filename='js/three/three.min.js') }}" nonce="{{ g.csp_nonce if g.csp_nonce else '' }}"></script>
+<script src="{{ url_for('static', filename='js/three/OrbitControls.js') }}" nonce="{{ g.csp_nonce if g.csp_nonce else '' }}"></script>
+<script src="{{ url_for('static', filename='js/three/STLLoader.js') }}" nonce="{{ g.csp_nonce if g.csp_nonce else '' }}"></script>
+
+<script nonce="{{ g.csp_nonce if g.csp_nonce else '' }}">
+    let scene, camera, renderer, controls;
+    let mesh = null;
+    let slicePlane = null;
+    let currentFile = null;
+    let currentFileId = null;
+    let sliceLayers = [];
+    let modelMinZ = 0;
+    let modelMaxZ = 10;
+    let modelScale = 1;
+    let modelBaseY = 0;
+
+    const previewContainer = document.getElementById('preview-container');
+
+    function initPreview() {
+        scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x1e293b);
+
+        const w = Math.max(previewContainer.clientWidth, 480);
+        const h = Math.max(previewContainer.clientHeight, 440);
+        camera = new THREE.PerspectiveCamera(55, w / h, 0.1, 2000);
+        camera.position.set(110, 90, 110);
+
+        renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setPixelRatio(window.devicePixelRatio || 1);
+        renderer.setSize(w, h);
+        previewContainer.appendChild(renderer.domElement);
+
+        controls = new THREE.OrbitControls(camera, renderer.domElement);
+        controls.enableDamping = true;
+
+        scene.add(new THREE.AmbientLight(0xffffff, 0.7));
+        const light = new THREE.DirectionalLight(0xffffff, 0.85);
+        light.position.set(80, 120, 80);
+        scene.add(light);
+
+        const grid = new THREE.GridHelper(180, 18, 0x64748b, 0x334155);
+        scene.add(grid);
+
+        // Translucent horizontal slice plane indicator
+        const planeGeo = new THREE.PlaneGeometry(120, 120);
+        const planeMat = new THREE.MeshBasicMaterial({
+            color: 0x38bdf8,
+            transparent: true,
+            opacity: 0.28,
+            side: THREE.DoubleSide
+        });
+        slicePlane = new THREE.Mesh(planeGeo, planeMat);
+        slicePlane.rotation.x = -Math.PI / 2;
+        slicePlane.visible = false;
+        scene.add(slicePlane);
+
+        function animate() {
+            requestAnimationFrame(animate);
+            controls.update();
+            renderer.render(scene, camera);
+        }
+        animate();
+
+        window.addEventListener('resize', () => {
+            const nw = Math.max(previewContainer.clientWidth, 300);
+            const nh = Math.max(previewContainer.clientHeight, 300);
+            camera.aspect = nw / nh;
+            camera.updateProjectionMatrix();
+            renderer.setSize(nw, nh);
+        });
+    }
+
+    function displaySTLGeometry(geometry, name) {
+        if (mesh) {
+            scene.remove(mesh);
+            mesh.geometry.dispose();
+            mesh.material.dispose();
+        }
+        geometry.computeVertexNormals();
+        geometry.computeBoundingBox();
+        const box = geometry.boundingBox;
+        const size = box.getSize(new THREE.Vector3());
+        modelMinZ = box.min.z;
+        modelMaxZ = box.max.z;
+
+        // Place model upright (Z-up STL -> Y-up Three.js) resting on build plate y=0
+        geometry.center();
+        geometry.rotateX(-Math.PI / 2);
+        geometry.computeBoundingBox();
+        const rotBox = geometry.boundingBox;
+        const maxDim = Math.max(size.x, size.y, size.z, 1e-3);
+        modelScale = 75 / maxDim;
+
+        const material = new THREE.MeshPhongMaterial({
+            color: 0x2563eb,
+            specular: 0x222222,
+            shininess: 100
+        });
+        mesh = new THREE.Mesh(geometry, material);
+        mesh.scale.set(modelScale, modelScale, modelScale);
+        mesh.position.y = -rotBox.min.y * modelScale;
+        modelBaseY = 0;
+        scene.add(mesh);
+
+        document.getElementById('slicerModelLabel').textContent = name || 'Loaded STL';
+        camera.position.set(95, 80, 95);
+        controls.target.set(0, (size.z * modelScale) / 2, 0);
+        controls.update();
+    }
+
+    function updateLayerPreview(index) {
+        if (!sliceLayers.length) return;
+        const idx = Math.max(0, Math.min(sliceLayers.length - 1, Number(index)));
+        const layer = sliceLayers[idx];
+        document.getElementById('currentLayerNum').textContent = String(idx + 1);
+        document.getElementById('currentLayerMeta').textContent =
+            `Z = ${Number(layer.z).toFixed(2)} mm · ${layer.perimeters} perim · ${layer.infill_lines} infill`;
+
+        if (slicePlane) {
+            const zSpan = Math.max(modelMaxZ - modelMinZ, 1e-3);
+            const relZ = Math.max(0, Math.min(zSpan, Number(layer.z)));
+            slicePlane.position.y = modelBaseY + relZ * modelScale;
+            slicePlane.visible = true;
+        }
+    }
+
+    async function runSlice() {
+        const statusEl = document.getElementById('slicerStatus');
+        const exportBtn = document.getElementById('exportGcodeBtn');
+
+        if (!currentFile && !currentFileId) {
+            statusEl.innerHTML = '<div class="alert alert-warning py-1 px-2 mb-0"><small>Open an STL file first.</small></div>';
+            return;
+        }
+
+        statusEl.innerHTML = '<div class="alert alert-info py-1 px-2 mb-0"><small>Slicing and generating G-code...</small></div>';
+        exportBtn.classList.add('disabled');
+        exportBtn.setAttribute('aria-disabled', 'true');
+        exportBtn.setAttribute('href', '#');
+
+        try {
+            if (!currentFileId && currentFile) {
+                const formData = new FormData();
+                formData.append('file', currentFile);
+                const upResp = await axios.post('/api/upload', formData);
+                currentFileId = upResp.data.file_id;
+            }
+
+            const payload = {
+                layer_height: parseFloat(document.getElementById('layer-height').value || '0.2'),
+                adaptive_layers: document.getElementById('adaptive-layers').checked,
+                perimeter_count: parseInt(document.getElementById('wall-lines').value || '3', 10),
+                infill_density: parseFloat(document.getElementById('infill-density').value || '20'),
+                infill_pattern: document.getElementById('infill-pattern').value || 'gyroid',
+                support_enabled: document.getElementById('generate-support').checked,
+                support_angle: parseFloat(document.getElementById('support-angle').value || '45'),
+                print_speed: parseFloat(document.getElementById('print-speed').value || '50'),
+                retraction_enabled: document.getElementById('retraction').checked
+            };
+
+            const resp = await axios.post(`/api/slice/${currentFileId}`, payload);
+            const data = resp.data;
+            const mins = (Number(data.print_time_hours || 0) * 60).toFixed(1);
+            const grams = Number(data.material_grams || 0).toFixed(2);
+
+            document.getElementById('statPrintTime').textContent = `${mins} min`;
+            document.getElementById('statMaterial').textContent = `${grams} g`;
+            document.getElementById('statLayers').textContent = String(data.total_layers || 0);
+            document.getElementById('statGcodeLines').textContent = data.gcode_lines
+                ? Number(data.gcode_lines).toLocaleString()
+                : '-';
+
+            sliceLayers = Array.isArray(data.layer_data) ? data.layer_data : [];
+            if (sliceLayers.length > 0) {
+                const slider = document.getElementById('layerSlider');
+                slider.min = '0';
+                slider.max = String(sliceLayers.length - 1);
+                slider.value = String(Math.floor(sliceLayers.length / 2));
+                document.getElementById('totalLayerNum').textContent = String(sliceLayers.length);
+                document.getElementById('layerSliderBar').style.display = 'block';
+                updateLayerPreview(slider.value);
+            }
+
+            if (data.gcode_url) {
+                exportBtn.setAttribute('href', data.gcode_url);
+                exportBtn.classList.remove('disabled');
+                exportBtn.removeAttribute('aria-disabled');
+                statusEl.innerHTML = '<div class="alert alert-success py-1 px-2 mb-0"><small>Slicing complete. G-code ready to export.</small></div>';
+            } else {
+                statusEl.innerHTML = '<div class="alert alert-warning py-1 px-2 mb-0"><small>Sliced, but G-code file was not generated.</small></div>';
+            }
+        } catch (err) {
+            console.error('Slicer error:', err);
+            const msg = err?.response?.data?.error || err.message || 'Unknown error';
+            statusEl.innerHTML = `<div class="alert alert-danger py-1 px-2 mb-0"><small>Slicing failed: ${msg}</small></div>`;
+        }
+    }
+
+    document.addEventListener('DOMContentLoaded', () => {
+        initPreview();
+
+        document.getElementById('infill-density').addEventListener('input', (e) => {
+            document.getElementById('infill-density-val').textContent = e.target.value;
+        });
+        document.getElementById('support-angle').addEventListener('input', (e) => {
+            document.getElementById('support-angle-val').textContent = e.target.value;
+        });
+        document.getElementById('layerSlider').addEventListener('input', (e) => {
+            updateLayerPreview(e.target.value);
+        });
+        document.getElementById('slicerOpenBtn').addEventListener('click', () => {
+            document.getElementById('slicerFileInput').click();
+        });
+        document.getElementById('slicerFileInput').addEventListener('change', async (e) => {
+            const file = e.target.files?.[0];
+            if (!file) return;
+            currentFile = file;
+            currentFileId = null;
+            const buffer = await file.arrayBuffer();
+            const geometry = new THREE.STLLoader().parse(buffer);
+            displaySTLGeometry(geometry, file.name);
+        });
+        document.getElementById('sliceRunBtn').addEventListener('click', runSlice);
+
+        const params = new URLSearchParams(window.location.search);
+        const fileId = params.get('file');
+        if (fileId) {
+            currentFileId = fileId;
+            new THREE.STLLoader().load(`/uploads/${encodeURIComponent(fileId)}`, (geom) => {
+                displaySTLGeometry(geom, fileId);
+            });
+        }
+    });
+</script>
 {% endblock %}

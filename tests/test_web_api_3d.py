@@ -374,3 +374,58 @@ class TestAutomationAndSlicing:
         assert vdata["is_valid"] is True
         assert vdata["mesh_stats"]["is_watertight"] is True
         assert vdata["mesh_stats"]["volume_mm3"] > 0.0
+
+    def test_slicer_page_and_gcode_export(self, web_client, valid_cube_mesh):
+        resp_slicer = web_client.get("/slicer")
+        assert resp_slicer.status_code == 200
+        html = resp_slicer.get_data(as_text=True)
+        assert "/static/js/three/three.min.js" in html
+        assert 'id="exportGcodeBtn"' in html
+
+        up = web_client.post(
+            "/api/upload",
+            data={"file": (io.BytesIO(_stl_bytes(valid_cube_mesh)), "slice_cube.stl")},
+            content_type="multipart/form-data",
+            environ_base={"REMOTE_ADDR": "10.8.0.1"},
+        )
+        assert up.status_code == 200
+        file_id = up.get_json()["file_id"]
+
+        sl = web_client.post(
+            f"/api/slice/{file_id}",
+            json={
+                "layer_height": 0.5,
+                "infill_density": 20,
+                "infill_pattern": "cubic",
+                "perimeter_count": 3,
+                "print_speed": 50,
+                "support_enabled": True,
+                "retraction_enabled": True,
+            },
+            environ_base={"REMOTE_ADDR": "10.8.0.2"},
+        )
+        assert sl.status_code == 200
+        sdata = sl.get_json()
+        assert sdata["total_layers"] > 0
+        assert sdata["print_time_hours"] > 0
+        assert sdata["material_grams"] > 0
+        assert sdata["gcode_lines"] > 50
+        assert sdata["gcode_commands"] > 50
+        assert sdata["gcode_url"] and sdata["gcode_url"].startswith("/results/")
+        assert len(sdata["layer_data"]) == sdata["total_layers"]
+        # Centered STL must be placed on the build plate (Z >= 0)
+        assert all(layer["z"] > 0.0 for layer in sdata["layer_data"])
+
+        dl = web_client.get(
+            sdata["gcode_url"],
+            environ_base={"REMOTE_ADDR": "10.8.0.3"},
+        )
+        assert dl.status_code == 200
+        gcode_text = dl.get_data(as_text=True)
+        assert "G21" in gcode_text
+        assert "G90" in gcode_text
+        assert "G1 " in gcode_text
+        import re
+        z_moves = [float(m) for m in re.findall(r"G[01]\b[^\n;]*\bZ(-?\d+(?:\.\d+)?)", gcode_text)]
+        assert len(z_moves) > 0
+        assert all(z >= 0.0 for z in z_moves), f"Negative Z move found in G-code: {min(z_moves)}"

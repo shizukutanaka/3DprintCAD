@@ -321,6 +321,10 @@ def create_app(config_name='development'):
     def viewer():
         return render_template('viewer.html')
 
+    @app.route('/slicer')
+    def slicer():
+        return render_template('slicer_interface.html')
+
     @app.route('/analysis')
     def analysis():
         return render_template('analysis.html')

@@ -1355,6 +1355,12 @@
                             <span class="nav-item-text">{{ t('ui.3d_viewer') }}</span>
                         </a>
                     </li>
+                    <li>
+                        <a class="nav-item-link {% if request.endpoint == 'slicer' %}active{% endif %}" href="/slicer">
+                            <i class="bi bi-layers nav-item-icon"></i>
+                            <span class="nav-item-text">Slicer</span>
+                        </a>
+                    </li>
                      <li>
                         <a class="nav-item-link {% if 'analysis' in request.endpoint %}active{% endif %}" href="/analysis">
                             <i class="bi bi-graph-up nav-item-icon"></i>

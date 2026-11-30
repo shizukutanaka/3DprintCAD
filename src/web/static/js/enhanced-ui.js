@@ -187,6 +187,7 @@ class EnhancedUI {
 
     handleTooltipShow(event) {
         const element = event.target;
+        if (!element || typeof element.getAttribute !== 'function') return;
         const tooltipText = element.getAttribute('data-tooltip') || element.getAttribute('title');
 
         if (!tooltipText) return;
@@ -198,6 +199,7 @@ class EnhancedUI {
         }
 
         const tooltip = document.getElementById('tooltip');
+        if (!tooltip) return;
         tooltip.textContent = tooltipText;
         tooltip.classList.remove('hidden');
 
@@ -208,10 +210,12 @@ class EnhancedUI {
         const element = event.target;
         const tooltip = document.getElementById('tooltip');
 
-        tooltip.classList.add('hidden');
+        if (tooltip) {
+            tooltip.classList.add('hidden');
+        }
 
         // Restore original title
-        if (element.getAttribute('data-original-title')) {
+        if (element && typeof element.getAttribute === 'function' && element.getAttribute('data-original-title')) {
             element.setAttribute('title', element.getAttribute('data-original-title'));
             element.removeAttribute('data-original-title');
         }

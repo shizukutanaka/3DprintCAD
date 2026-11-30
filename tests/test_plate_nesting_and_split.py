@@ -103,3 +103,26 @@ def test_web_api_nest_split_and_favicon(web_client):
     assert dl_b.status_code == 200
     assert trimesh.load(io.BytesIO(dl_a.data), file_type="stl").is_watertight
     assert trimesh.load(io.BytesIO(dl_b.data), file_type="stl").is_watertight
+
+    # Slice the nested 4-part plate and verify Z-hop/unlift never drops below layer Z
+    slice_resp = web_client.post(f"/api/slice/{nd['file_id']}", json={"layer_height": 0.4})
+    assert slice_resp.status_code == 200
+    gcode_url = slice_resp.get_json()["gcode_url"]
+    gcode_resp = web_client.get(gcode_url)
+    assert gcode_resp.status_code == 200
+    gcode_text = gcode_resp.data.decode("utf-8")
+
+    current_layer_z = None
+    checked_layers = 0
+    for line in gcode_text.splitlines():
+        if line.startswith("G91"):
+            break  # End-of-print relative Z lift
+        if line.startswith("; Layer ") and " at Z=" in line:
+            current_layer_z = float(line.split(" at Z=")[1].strip())
+            checked_layers += 1
+        elif current_layer_z is not None and line.startswith("G1 ") and " Z" in line:
+            z_val = float(line.split(" Z")[1].split()[0])
+            assert z_val >= current_layer_z - 1e-3, (
+                f"Nozzle dropped below layer Z={current_layer_z}: {line}"
+            )
+    assert checked_layers >= 40

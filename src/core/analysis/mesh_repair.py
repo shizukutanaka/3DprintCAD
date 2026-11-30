@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 from enum import Enum
-from typing import List, Optional, Tuple, Dict
+from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 import trimesh
@@ -16,6 +16,7 @@ logger = logging.getLogger(__name__)
 
 class RepairOperation(Enum):
     """Types of repair operations."""
+
     FILL_HOLES = "fill_holes"
     FIX_WINDING = "fix_winding"
     REMOVE_DUPLICATES = "remove_duplicates"
@@ -31,6 +32,7 @@ class RepairOperation(Enum):
 @dataclass
 class RepairResult:
     """Result of a mesh repair operation."""
+
     operation: RepairOperation
     success: bool
     message: str
@@ -43,6 +45,7 @@ class RepairResult:
 @dataclass
 class MeshRepairSummary:
     """Summary of all repair operations performed."""
+
     original_mesh_stats: Dict[str, int]
     final_mesh_stats: Dict[str, int]
     operations_performed: List[RepairResult]
@@ -58,7 +61,9 @@ class MeshRepairer:
         self.aggressive_repair = aggressive_repair
         self.repair_history: List[RepairResult] = []
 
-    def repair_mesh(self, mesh: trimesh.Trimesh, validation_result: Optional[MeshValidationResult] = None) -> Tuple[trimesh.Trimesh, MeshRepairSummary]:
+    def repair_mesh(
+        self, mesh: trimesh.Trimesh, validation_result: Optional[MeshValidationResult] = None
+    ) -> Tuple[trimesh.Trimesh, MeshRepairSummary]:
         """Perform comprehensive mesh repair."""
         self.repair_history.clear()
         original_mesh = mesh.copy()
@@ -76,8 +81,9 @@ class MeshRepairer:
                 current_mesh = self._execute_repair_operation(current_mesh, operation)
             except Exception as e:
                 logger.error(f"Repair operation {operation} failed: {e}")
-                self._record_operation(operation, False, f"Failed: {str(e)}",
-                                     current_mesh, current_mesh)
+                self._record_operation(
+                    operation, False, f"Failed: {str(e)}", current_mesh, current_mesh
+                )
 
         # Final stats
         final_stats = self._get_mesh_stats(current_mesh)
@@ -93,12 +99,14 @@ class MeshRepairer:
             operations_performed=self.repair_history.copy(),
             issues_fixed=issues_fixed,
             remaining_issues=remaining_issues,
-            repair_success=len(issues_fixed) > 0
+            repair_success=len(issues_fixed) > 0,
         )
 
         return current_mesh, summary
 
-    def _create_repair_plan(self, validation_result: Optional[MeshValidationResult]) -> List[RepairOperation]:
+    def _create_repair_plan(
+        self, validation_result: Optional[MeshValidationResult]
+    ) -> List[RepairOperation]:
         """Create repair plan based on validation issues."""
         plan = []
 
@@ -106,11 +114,13 @@ class MeshRepairer:
             issue_codes = {issue.code for issue in validation_result.issues}
 
             # Basic geometric repairs (always first)
-            plan.extend([
-                RepairOperation.REMOVE_DUPLICATES,
-                RepairOperation.MERGE_VERTICES,
-                RepairOperation.REMOVE_DEGENERATE
-            ])
+            plan.extend(
+                [
+                    RepairOperation.REMOVE_DUPLICATES,
+                    RepairOperation.MERGE_VERTICES,
+                    RepairOperation.REMOVE_DEGENERATE,
+                ]
+            )
 
             # Specific repairs based on issues
             if "GEOM_WATERTIGHT" in issue_codes:
@@ -136,12 +146,14 @@ class MeshRepairer:
                 RepairOperation.REMOVE_DEGENERATE,
                 RepairOperation.FILL_HOLES,
                 RepairOperation.FIX_WINDING,
-                RepairOperation.FIX_NORMALS
+                RepairOperation.FIX_NORMALS,
             ]
 
         return plan
 
-    def _execute_repair_operation(self, mesh: trimesh.Trimesh, operation: RepairOperation) -> trimesh.Trimesh:
+    def _execute_repair_operation(
+        self, mesh: trimesh.Trimesh, operation: RepairOperation
+    ) -> trimesh.Trimesh:
         """Execute a single repair operation."""
         before_vertices = len(mesh.vertices)
         before_faces = len(mesh.faces)
@@ -178,15 +190,25 @@ class MeshRepairer:
             after_faces = len(mesh.faces)
 
             self._record_operation(
-                operation, True, "Successfully completed",
-                before_vertices, before_faces, after_vertices, after_faces
+                operation,
+                True,
+                "Successfully completed",
+                before_vertices,
+                before_faces,
+                after_vertices,
+                after_faces,
             )
 
         except Exception as e:
             logger.warning(f"Repair operation {operation.value} failed: {e}")
             self._record_operation(
-                operation, False, f"Failed: {str(e)}",
-                before_vertices, before_faces, before_vertices, before_faces
+                operation,
+                False,
+                f"Failed: {str(e)}",
+                before_vertices,
+                before_faces,
+                before_vertices,
+                before_faces,
             )
 
         return mesh
@@ -202,7 +224,9 @@ class MeshRepairer:
         mesh.update_faces(mesh.unique_faces())
         return mesh
 
-    def _merge_close_vertices(self, mesh: trimesh.Trimesh, threshold: float = 1e-6) -> trimesh.Trimesh:
+    def _merge_close_vertices(
+        self, mesh: trimesh.Trimesh, threshold: float = 1e-6
+    ) -> trimesh.Trimesh:
         """Merge vertices that are very close together."""
         try:
             mesh.merge_vertices(merge_tex=False, merge_norm=False)
@@ -311,9 +335,16 @@ class MeshRepairer:
 
         return mesh
 
-    def _record_operation(self, operation: RepairOperation, success: bool, message: str,
-                         vertices_before: int, faces_before: int,
-                         vertices_after: int, faces_after: int):
+    def _record_operation(
+        self,
+        operation: RepairOperation,
+        success: bool,
+        message: str,
+        vertices_before: int,
+        faces_before: int,
+        vertices_after: int,
+        faces_after: int,
+    ):
         """Record the result of a repair operation."""
         result = RepairResult(
             operation=operation,
@@ -322,7 +353,7 @@ class MeshRepairer:
             vertices_before=vertices_before,
             vertices_after=vertices_after,
             faces_before=faces_before,
-            faces_after=faces_after
+            faces_after=faces_after,
         )
         self.repair_history.append(result)
 
@@ -334,12 +365,15 @@ class MeshRepairer:
             "edges": len(mesh.edges),
             "is_watertight": mesh.is_watertight,
             "is_winding_consistent": mesh.is_winding_consistent,
-            "is_volume": mesh.is_volume
+            "is_volume": mesh.is_volume,
         }
 
-    def _analyze_repair_results(self, original_mesh: trimesh.Trimesh,
-                               repaired_mesh: trimesh.Trimesh,
-                               validation_result: Optional[MeshValidationResult]) -> Tuple[List[str], List[str]]:
+    def _analyze_repair_results(
+        self,
+        original_mesh: trimesh.Trimesh,
+        repaired_mesh: trimesh.Trimesh,
+        validation_result: Optional[MeshValidationResult],
+    ) -> Tuple[List[str], List[str]]:
         """Analyze what issues were fixed by the repair process."""
         issues_fixed = []
         remaining_issues = []
@@ -350,25 +384,43 @@ class MeshRepairer:
                     issues_fixed.append(issue.message)
                 else:
                     remaining_issues.append(issue.message)
+        else:
+            # Compare original vs repaired geometry stats directly when no validation_result was supplied
+            if not original_mesh.is_watertight and repaired_mesh.is_watertight:
+                issues_fixed.append("Repaired non-watertight mesh (filled holes)")
+            elif not repaired_mesh.is_watertight:
+                remaining_issues.append("Mesh is still not watertight")
+
+            if not original_mesh.is_winding_consistent and repaired_mesh.is_winding_consistent:
+                issues_fixed.append("Fixed inconsistent face winding")
+            elif not repaired_mesh.is_winding_consistent:
+                remaining_issues.append("Inconsistent face winding remains")
+
+            if not original_mesh.is_volume and repaired_mesh.is_volume:
+                issues_fixed.append("Restored valid closed mesh volume")
 
         return issues_fixed, remaining_issues
 
-    def _is_issue_fixed(self, issue_code: str, original_mesh: trimesh.Trimesh,
-                       repaired_mesh: trimesh.Trimesh) -> bool:
+    def _is_issue_fixed(
+        self, issue_code: str, original_mesh: trimesh.Trimesh, repaired_mesh: trimesh.Trimesh
+    ) -> bool:
         """Check if a specific issue was fixed."""
         try:
             if issue_code == "GEOM_WATERTIGHT":
                 return not original_mesh.is_watertight and repaired_mesh.is_watertight
 
             elif issue_code == "GEOM_WINDING":
-                return not original_mesh.is_winding_consistent and repaired_mesh.is_winding_consistent
+                return (
+                    not original_mesh.is_winding_consistent and repaired_mesh.is_winding_consistent
+                )
 
             elif issue_code == "GEOM_VOLUME":
                 return not original_mesh.is_volume and repaired_mesh.is_volume
 
             elif issue_code == "GEOM_EMPTY":
-                return (len(original_mesh.vertices) == 0 or len(original_mesh.faces) == 0) and \
-                       (len(repaired_mesh.vertices) > 0 and len(repaired_mesh.faces) > 0)
+                return (len(original_mesh.vertices) == 0 or len(original_mesh.faces) == 0) and (
+                    len(repaired_mesh.vertices) > 0 and len(repaired_mesh.faces) > 0
+                )
 
         except Exception:
             pass
@@ -376,9 +428,11 @@ class MeshRepairer:
         return False
 
 
-def repair_mesh(mesh: trimesh.Trimesh,
-               validation_result: Optional[MeshValidationResult] = None,
-               aggressive: bool = False) -> Tuple[trimesh.Trimesh, MeshRepairSummary]:
+def repair_mesh(
+    mesh: trimesh.Trimesh,
+    validation_result: Optional[MeshValidationResult] = None,
+    aggressive: bool = False,
+) -> Tuple[trimesh.Trimesh, MeshRepairSummary]:
     """Convenience function to repair a mesh."""
     repairer = MeshRepairer(aggressive_repair=aggressive)
     return repairer.repair_mesh(mesh, validation_result)

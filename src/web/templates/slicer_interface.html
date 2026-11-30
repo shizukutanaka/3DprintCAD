@@ -123,9 +123,18 @@
                                     <input class="form-check-input" type="checkbox" id="generate-support" checked>
                                     <label class="form-check-label" for="generate-support">Generate Support</label>
                                 </div>
+                                <div class="form-group mb-3">
+                                    <label for="support-type" class="form-label">Support Type</label>
+                                    <select class="form-select" id="support-type">
+                                        <option value="adaptive" selected>Adaptive</option>
+                                        <option value="tree">Tree</option>
+                                        <option value="grid">Grid</option>
+                                        <option value="minimal">Minimal</option>
+                                    </select>
+                                </div>
                                 <div class="form-group">
                                     <label for="support-angle" class="form-label">Overhang Angle (<span id="support-angle-val">45</span>°)</label>
-                                    <input type="range" class="form-range" id="support-angle" min="0" max="90" value="45">
+                                    <input type="range" class="form-range" id="support-angle" min="15" max="80" value="45">
                                 </div>
                             </div>
                         </div>
@@ -168,6 +177,9 @@
                 <button type="button" class="btn btn-sm btn-primary" id="slicerOpenBtn">
                     <i class="bi bi-folder2-open"></i> Open STL
                 </button>
+                <button type="button" class="btn btn-sm btn-outline-light" id="toggleSupportsBtn" style="display: none;">
+                    <i class="bi bi-eye"></i> Hide Supports
+                </button>
                 <span id="slicerModelLabel" class="badge bg-secondary">No model loaded</span>
             </div>
 
@@ -194,15 +206,33 @@
                     <dd class="col-sm-5 text-end" id="statLayers">-</dd>
                     <dt class="col-sm-7">G-code Lines</dt>
                     <dd class="col-sm-5 text-end" id="statGcodeLines">-</dd>
+                    <dt class="col-sm-7">Overhang Area</dt>
+                    <dd class="col-sm-5 text-end" id="statOverhangArea">-</dd>
+                    <dt class="col-sm-7">Support Volume</dt>
+                    <dd class="col-sm-5 text-end" id="statSupportVol">-</dd>
+                    <dt class="col-sm-7">Orientation</dt>
+                    <dd class="col-sm-5 text-end" id="statOrientation">Original</dd>
                 </dl>
                 <div id="slicerStatus" class="mb-3"></div>
                 <hr class="my-3">
                 <div class="d-grid gap-2">
+                    <button type="button" class="btn btn-outline-primary btn-sm" id="autoOrientBtn">
+                        <i class="bi bi-arrow-repeat"></i> Auto-Orient
+                    </button>
+                    <button type="button" class="btn btn-outline-warning btn-sm" id="generateSupportsBtn">
+                        <i class="bi bi-diagram-3"></i> Generate Supports
+                    </button>
                     <button type="button" class="btn btn-primary-custom" id="sliceRunBtn">
                         <i class="bi bi-layers"></i> Slice
                     </button>
                     <a class="btn btn-secondary-custom disabled" id="exportGcodeBtn" href="#" download aria-disabled="true">
                         <i class="bi bi-download"></i> Export G-code
+                    </a>
+                    <a class="btn btn-outline-secondary btn-sm d-none" id="downloadSupportsBtn" href="#" download>
+                        <i class="bi bi-download"></i> Download Supports STL
+                    </a>
+                    <a class="btn btn-outline-secondary btn-sm d-none" id="downloadCombinedBtn" href="#" download>
+                        <i class="bi bi-download"></i> Download Model + Supports
                     </a>
                 </div>
             </div>
@@ -219,12 +249,15 @@
 <script nonce="{{ g.csp_nonce if g.csp_nonce else '' }}">
     let scene, camera, renderer, controls;
     let mesh = null;
+    let supportMesh = null;
     let slicePlane = null;
     let currentFile = null;
     let currentFileId = null;
     let sliceLayers = [];
     let modelMinZ = 0;
     let modelMaxZ = 10;
+    let modelCenterX = 0;
+    let modelCenterY = 0;
     let modelScale = 1;
     let modelBaseY = 0;
 
@@ -284,7 +317,31 @@
         });
     }
 
+    function clearSupportMesh() {
+        if (supportMesh) {
+            scene.remove(supportMesh);
+            supportMesh.geometry.dispose();
+            supportMesh.material.dispose();
+            supportMesh = null;
+        }
+        const toggleBtn = document.getElementById('toggleSupportsBtn');
+        if (toggleBtn) toggleBtn.style.display = 'none';
+        const supVol = document.getElementById('statSupportVol');
+        if (supVol) supVol.textContent = '-';
+        const supBtn = document.getElementById('downloadSupportsBtn');
+        if (supBtn) {
+            supBtn.classList.add('d-none');
+            supBtn.setAttribute('href', '#');
+        }
+        const combBtn = document.getElementById('downloadCombinedBtn');
+        if (combBtn) {
+            combBtn.classList.add('d-none');
+            combBtn.setAttribute('href', '#');
+        }
+    }
+
     function displaySTLGeometry(geometry, name) {
+        clearSupportMesh();
         if (mesh) {
             scene.remove(mesh);
             mesh.geometry.dispose();
@@ -296,6 +353,8 @@
         const size = box.getSize(new THREE.Vector3());
         modelMinZ = box.min.z;
         modelMaxZ = box.max.z;
+        modelCenterX = (box.min.x + box.max.x) / 2;
+        modelCenterY = (box.min.y + box.max.y) / 2;
 
         // Place model upright (Z-up STL -> Y-up Three.js) resting on build plate y=0
         geometry.center();
@@ -320,6 +379,138 @@
         camera.position.set(95, 80, 95);
         controls.target.set(0, (size.z * modelScale) / 2, 0);
         controls.update();
+    }
+
+    function displaySupportGeometry(geometry) {
+        clearSupportMesh();
+        geometry.computeVertexNormals();
+        // Align support mesh in the exact world frame of the main STL (Z-up -> Y-up, bed at y=0)
+        geometry.translate(-modelCenterX, -modelCenterY, 0);
+        geometry.rotateX(-Math.PI / 2);
+
+        const material = new THREE.MeshPhongMaterial({
+            color: 0xf97316,
+            specular: 0x222222,
+            shininess: 60,
+            transparent: true,
+            opacity: 0.78
+        });
+        supportMesh = new THREE.Mesh(geometry, material);
+        supportMesh.scale.set(modelScale, modelScale, modelScale);
+        supportMesh.position.y = 0;
+        scene.add(supportMesh);
+
+        const toggleBtn = document.getElementById('toggleSupportsBtn');
+        if (toggleBtn) {
+            toggleBtn.style.display = 'inline-block';
+            toggleBtn.innerHTML = '<i class="bi bi-eye-slash"></i> Hide Supports';
+        }
+    }
+
+    async function ensureUploaded() {
+        if (!currentFileId && currentFile) {
+            const formData = new FormData();
+            formData.append('file', currentFile);
+            const upResp = await axios.post('/api/upload', formData);
+            currentFileId = upResp.data.file_id;
+        }
+        return currentFileId;
+    }
+
+    async function runAutoOrient() {
+        const statusEl = document.getElementById('slicerStatus');
+        if (!currentFile && !currentFileId) {
+            statusEl.innerHTML = '<div class="alert alert-warning py-1 px-2 mb-0"><small>Open an STL file first.</small></div>';
+            return;
+        }
+        statusEl.innerHTML = '<div class="alert alert-info py-1 px-2 mb-0"><small>Evaluating print orientations...</small></div>';
+        try {
+            const fid = await ensureUploaded();
+            const supportAngle = parseFloat(document.getElementById('support-angle').value || '45');
+            const resp = await axios.post(`/api/orient/${fid}`, { support_angle: supportAngle });
+            const data = resp.data;
+            document.getElementById('statOrientation').textContent = data.orientation_name || 'Original';
+            document.getElementById('statOverhangArea').textContent = `${Number(data.after_overhang_area_mm2 || 0).toFixed(1)} mm²`;
+            if (data.oriented_file_id) {
+                currentFileId = data.oriented_file_id;
+            }
+            if (data.oriented_stl_url) {
+                await new Promise((resolve, reject) => {
+                    new THREE.STLLoader().load(
+                        data.oriented_stl_url,
+                        (geom) => {
+                            const label = `${document.getElementById('slicerModelLabel').textContent.replace(/ \(oriented\)$/, '')} (oriented)`;
+                            displaySTLGeometry(geom, label);
+                            resolve();
+                        },
+                        undefined,
+                        reject
+                    );
+                });
+            }
+            if (data.improved) {
+                statusEl.innerHTML = `<div class="alert alert-success py-1 px-2 mb-0"><small>Auto-oriented (${data.orientation_name}): overhang ${data.before_overhang_area_mm2} → ${data.after_overhang_area_mm2} mm² (-${data.overhang_reduction_pct}%).</small></div>`;
+            } else {
+                statusEl.innerHTML = `<div class="alert alert-info py-1 px-2 mb-0"><small>Current orientation is already optimal (overhang ${data.after_overhang_area_mm2} mm²).</small></div>`;
+            }
+        } catch (err) {
+            console.error('Auto-orient error:', err);
+            const msg = err?.response?.data?.error || err.message || 'Unknown error';
+            statusEl.innerHTML = `<div class="alert alert-danger py-1 px-2 mb-0"><small>Auto-orient failed: ${msg}</small></div>`;
+        }
+    }
+
+    async function runGenerateSupports() {
+        const statusEl = document.getElementById('slicerStatus');
+        const supBtn = document.getElementById('downloadSupportsBtn');
+        const combBtn = document.getElementById('downloadCombinedBtn');
+        if (!currentFile && !currentFileId) {
+            statusEl.innerHTML = '<div class="alert alert-warning py-1 px-2 mb-0"><small>Open an STL file first.</small></div>';
+            return;
+        }
+        statusEl.innerHTML = '<div class="alert alert-info py-1 px-2 mb-0"><small>Analyzing overhangs and generating supports...</small></div>';
+        supBtn.classList.add('d-none');
+        combBtn.classList.add('d-none');
+        try {
+            const fid = await ensureUploaded();
+            const payload = {
+                support_type: document.getElementById('support-type')?.value || 'adaptive',
+                support_angle: parseFloat(document.getElementById('support-angle').value || '45'),
+                support_thickness: 1.2
+            };
+            const resp = await axios.post(`/api/supports/${fid}`, payload);
+            const data = resp.data;
+            document.getElementById('statOverhangArea').textContent = `${Number(data.overhang_area_mm2 || 0).toFixed(1)} mm²`;
+            document.getElementById('statSupportVol').textContent = `${Number(data.support_volume_mm3 || 0).toFixed(1)} mm³`;
+
+            if (data.needs_supports && data.supports_stl_url) {
+                await new Promise((resolve, reject) => {
+                    new THREE.STLLoader().load(
+                        data.supports_stl_url,
+                        (geom) => {
+                            displaySupportGeometry(geom);
+                            resolve();
+                        },
+                        undefined,
+                        reject
+                    );
+                });
+                supBtn.setAttribute('href', data.supports_stl_url);
+                supBtn.classList.remove('d-none');
+                if (data.combined_stl_url) {
+                    combBtn.setAttribute('href', data.combined_stl_url);
+                    combBtn.classList.remove('d-none');
+                }
+                statusEl.innerHTML = `<div class="alert alert-success py-1 px-2 mb-0"><small>Generated ${data.support_points_count} ${data.support_type} support pillars (${data.support_volume_mm3} mm³, ${data.support_watertight ? 'watertight' : 'open'}).</small></div>`;
+            } else {
+                clearSupportMesh();
+                statusEl.innerHTML = '<div class="alert alert-success py-1 px-2 mb-0"><small>No overhangs above threshold — no supports needed!</small></div>';
+            }
+        } catch (err) {
+            console.error('Support generation error:', err);
+            const msg = err?.response?.data?.error || err.message || 'Unknown error';
+            statusEl.innerHTML = `<div class="alert alert-danger py-1 px-2 mb-0"><small>Support generation failed: ${msg}</small></div>`;
+        }
     }
 
     function updateLayerPreview(index) {
@@ -435,6 +626,16 @@
             displaySTLGeometry(geometry, file.name);
         });
         document.getElementById('sliceRunBtn').addEventListener('click', runSlice);
+        document.getElementById('autoOrientBtn').addEventListener('click', runAutoOrient);
+        document.getElementById('generateSupportsBtn').addEventListener('click', runGenerateSupports);
+        document.getElementById('toggleSupportsBtn').addEventListener('click', () => {
+            if (!supportMesh) return;
+            supportMesh.visible = !supportMesh.visible;
+            const btn = document.getElementById('toggleSupportsBtn');
+            btn.innerHTML = supportMesh.visible
+                ? '<i class="bi bi-eye-slash"></i> Hide Supports'
+                : '<i class="bi bi-eye"></i> Show Supports';
+        });
 
         const params = new URLSearchParams(window.location.search);
         const fileId = params.get('file');

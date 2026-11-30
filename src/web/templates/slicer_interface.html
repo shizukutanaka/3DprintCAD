@@ -332,7 +332,7 @@
 
         if (slicePlane) {
             const zSpan = Math.max(modelMaxZ - modelMinZ, 1e-3);
-            const relZ = Math.max(0, Math.min(zSpan, Number(layer.z) - modelMinZ));
+            const relZ = Math.max(0, Math.min(zSpan, Number(layer.z)));
             slicePlane.position.y = modelBaseY + relZ * modelScale;
             slicePlane.visible = true;
         }

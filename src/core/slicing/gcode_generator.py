@@ -182,6 +182,7 @@ class GcodeGenerator:
         self.current_position = np.array([0.0, 0.0, 0.0])
         self.current_e = 0.0
         self.current_f = 0.0
+        self.current_layer_height = 0.2
         self.is_retracted = False
         self.current_fan_speed = 0
         self.current_temperature = 0
@@ -431,6 +432,9 @@ class GcodeGenerator:
                 if line.strip():
                     gcode_layer.commands.append(GcodeCommand(command=line))
 
+        # Track per-layer height so variable/adaptive layers extrude exact filament volume
+        self.current_layer_height = max(0.02, float(getattr(layer_data, "layer_height", 0.2) or 0.2))
+
         # Move to layer height
         gcode_layer.commands.append(GcodeCommand(
             command="G1",
@@ -438,6 +442,18 @@ class GcodeGenerator:
             comment=f"Move to layer {layer_idx}"
         ))
         self.current_position[2] = float(layer_data.z_height)
+
+        # Process bed adhesion (skirt / brim) before part perimeters on Layer 0
+        adhesion_paths = getattr(layer_data, "adhesion_paths", None) or []
+        if adhesion_paths:
+            adhesion_speed = max(15.0, min(self.settings.perimeter_speed, 25.0))
+            for adhesion_loop in adhesion_paths:
+                commands = self._generate_path_commands(
+                    adhesion_loop,
+                    adhesion_speed,
+                    "Brim/Skirt Adhesion"
+                )
+                gcode_layer.commands.extend(commands)
 
         # Process perimeters
         for perimeter in layer_data.perimeters:
@@ -675,10 +691,9 @@ class GcodeGenerator:
         return commands
 
     def _calculate_extrusion(self, distance: float) -> float:
-        """Calculate extrusion amount for distance."""
-        # Calculate volume of filament
+        """Calculate extrusion amount for distance using the active layer height."""
         nozzle_diameter = 0.4  # Default nozzle
-        layer_height = 0.2  # Default layer height
+        layer_height = max(0.02, float(getattr(self, "current_layer_height", 0.2) or 0.2))
 
         # Extrusion width (typically 120% of nozzle diameter)
         extrusion_width = nozzle_diameter * 1.2

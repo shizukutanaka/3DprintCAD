@@ -355,7 +355,16 @@ def create_app(config_name='development'):
             )
 
             if not file_path.exists():
-                abort(404)
+                if directory_key == 'UPLOAD_FOLDER':
+                    matches = sorted(base_directory.glob(f"{safe_filename}_*"))
+                    if matches:
+                        file_path = secure_path_resolution(
+                            str(matches[0]),
+                            allowed_base=base_directory
+                        )
+                        safe_filename = file_path.name
+                if not file_path.exists():
+                    abort(404)
 
             return send_from_directory(
                 base_directory,

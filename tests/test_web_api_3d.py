@@ -170,7 +170,7 @@ class TestWebAPI3DWorkflows:
             data={
                 "file": (io.BytesIO(_stl_bytes(valid_cube_mesh)), "cube.stl"),
                 "volume_fraction": "0.5",
-                "max_iterations": "3",
+                "max_iterations": "10",
             },
             content_type="multipart/form-data",
             environ_base={"REMOTE_ADDR": "10.4.0.1"},
@@ -178,6 +178,10 @@ class TestWebAPI3DWorkflows:
         assert resp.status_code == 200
         data = resp.get_json()
         assert data["success"] is True
+        opt = data["optimization_result"]
+        assert opt["iterations_used"] > 0
+        assert opt["final_objective"] > 0.0
+        assert 0.4 <= opt["final_volume_fraction"] <= 0.6
         assert "download_url" in data
         model_id = data["id"]
 
@@ -187,6 +191,11 @@ class TestWebAPI3DWorkflows:
         )
         assert dl.status_code == 200
         assert len(dl.data) > 0
+        opt_mesh = trimesh.load(io.BytesIO(dl.data), file_type="stl")
+        assert opt_mesh.is_watertight
+        assert opt_mesh.is_volume
+        assert len(opt_mesh.faces) > len(valid_cube_mesh.faces)
+        assert 0.35 * valid_cube_mesh.volume <= abs(opt_mesh.volume) <= 0.65 * valid_cube_mesh.volume
 
     def test_structural_simulation_endpoint(self, web_client, valid_cube_mesh):
         resp = web_client.post(
@@ -276,3 +285,92 @@ class TestAutomationAndSlicing:
         payload = result.to_dict()
         assert payload["is_valid"] is result.success
         assert payload["success"] is result.success
+
+    def test_web_ui_csrf_csp_and_static_assets(self, tmp_path: Path, valid_cube_mesh):
+        import re
+
+        app = create_app()
+        app.config["UPLOAD_FOLDER"] = tmp_path / "uploads"
+        app.config["RESULTS_FOLDER"] = tmp_path / "results"
+        app.config["UPLOAD_FOLDER"].mkdir()
+        app.config["RESULTS_FOLDER"].mkdir()
+        client = app.test_client()
+
+        resp_home = client.get("/")
+        assert resp_home.status_code == 200
+        html = resp_home.get_data(as_text=True)
+        match = re.search(r'<meta name="csrf-token" content="([^"]+)"', html)
+        assert match is not None
+        csrf_token = match.group(1)
+
+        csp = resp_home.headers.get("Content-Security-Policy", "")
+        assert "script-src 'self' 'unsafe-inline'" in csp
+        assert "'nonce-" not in csp
+
+        resp_analysis = client.get("/analysis")
+        assert resp_analysis.status_code == 200
+
+        for asset in (
+            "/static/css/bootstrap.min.css",
+            "/static/css/bootstrap-icons.css",
+            "/static/js/bootstrap.bundle.min.js",
+            "/static/js/axios.min.js",
+            "/static/js/ai-features.js",
+        ):
+            assert client.get(asset).status_code == 200
+
+        resp_up = client.post(
+            "/api/upload",
+            data={"file": (io.BytesIO(_stl_bytes(valid_cube_mesh)), "cube.stl")},
+            headers={"X-CSRFToken": csrf_token},
+            content_type="multipart/form-data",
+            environ_base={"REMOTE_ADDR": "10.6.0.1"},
+        )
+        assert resp_up.status_code == 200
+        assert resp_up.get_json()["validation"]["is_valid"] is True
+
+    def test_3d_viewer_route_assets_and_upload_lookup(self, web_client, valid_cube_mesh):
+        resp_viewer = web_client.get("/viewer")
+        assert resp_viewer.status_code == 200
+        viewer_html = resp_viewer.get_data(as_text=True)
+        assert "cdn.jsdelivr.net" not in viewer_html
+        assert "/static/js/three/three.min.js" in viewer_html
+        assert "/static/js/three/OrbitControls.js" in viewer_html
+        assert "/static/js/three/STLLoader.js" in viewer_html
+
+        for asset in (
+            "/static/js/three/three.min.js",
+            "/static/js/three/OrbitControls.js",
+            "/static/js/three/STLLoader.js",
+        ):
+            assert web_client.get(asset).status_code == 200
+
+        up = web_client.post(
+            "/api/upload",
+            data={"file": (io.BytesIO(_stl_bytes(valid_cube_mesh)), "viewer_cube.stl")},
+            content_type="multipart/form-data",
+            environ_base={"REMOTE_ADDR": "10.7.0.1"},
+        )
+        assert up.status_code == 200
+        file_id = up.get_json()["file_id"]
+
+        fetched = web_client.get(
+            f"/uploads/{file_id}",
+            environ_base={"REMOTE_ADDR": "10.7.0.2"},
+        )
+        assert fetched.status_code == 200
+        loaded = trimesh.load(io.BytesIO(fetched.data), file_type="stl")
+        assert loaded.is_watertight
+        assert len(loaded.faces) == len(valid_cube_mesh.faces)
+
+        # Empty-body validation (as called by /viewer live analysis) must use defaults, not None
+        val_empty = web_client.post(
+            f"/api/validate/{file_id}",
+            json={},
+            environ_base={"REMOTE_ADDR": "10.7.0.3"},
+        )
+        assert val_empty.status_code == 200
+        vdata = val_empty.get_json()["validation"]
+        assert vdata["is_valid"] is True
+        assert vdata["mesh_stats"]["is_watertight"] is True
+        assert vdata["mesh_stats"]["volume_mm3"] > 0.0

@@ -445,11 +445,13 @@ class MaterialPresetManager:
 
         # Recycled PLA
         recycled_pla = MaterialPreset(
+            id="recycled_pla",
             name="Recycled PLA",
             manufacturer="Generic",
             material_type=MaterialType.RECYCLED,
             category=MaterialCategory.SUSTAINABLE,
             description="PLA made from recycled materials",
+            cost_per_kg=22.0,
             properties=MaterialProperties(
                 density_g_cm3=1.24,
                 melting_point=150.0,
@@ -471,28 +473,29 @@ class MaterialPresetManager:
                 bed_temperature=60,
                 print_speed=50,
                 first_layer_speed=25,
-                layer_height=0.2,
-                infill_density=20
+                layer_height_recommended=0.2,
+                infill_density_min=15,
+                infill_density_max=40
             ),
             compatibility=CompatibilityInfo(
-                printer_types=[PrinterType.FDM],
-                nozzle_sizes_mm=[0.4, 0.6, 0.8],
-                max_print_speed=60,
-                requires_heated_bed=False,
-                requires_enclosure=False
+                compatible_printers={PrinterType.FDM},
+                compatible_nozzle_materials={"brass", "steel", "hardened_steel"},
+                minimum_nozzle_diameter=0.4,
+                maximum_nozzle_diameter=0.8
             ),
-            version="1.0.0",
-            last_updated=datetime.now()
+            last_updated=datetime.now().isoformat()
         )
         materials.append(recycled_pla)
 
         # Biodegradable PET
         bio_pet = MaterialPreset(
+            id="bio_pet",
             name="Bio-PET",
             manufacturer="Generic",
             material_type=MaterialType.BIODEGRADABLE,
             category=MaterialCategory.SUSTAINABLE,
             description="Biodegradable PET for eco-friendly printing",
+            cost_per_kg=30.0,
             properties=MaterialProperties(
                 density_g_cm3=1.38,
                 melting_point=250.0,
@@ -516,28 +519,29 @@ class MaterialPresetManager:
                 bed_temperature=80,
                 print_speed=45,
                 first_layer_speed=20,
-                layer_height=0.15,
-                infill_density=25
+                layer_height_recommended=0.15,
+                infill_density_min=15,
+                infill_density_max=50
             ),
             compatibility=CompatibilityInfo(
-                printer_types=[PrinterType.FDM],
-                nozzle_sizes_mm=[0.4, 0.6],
-                max_print_speed=50,
-                requires_heated_bed=True,
-                requires_enclosure=False
+                compatible_printers={PrinterType.FDM},
+                compatible_nozzle_materials={"brass", "steel", "hardened_steel"},
+                minimum_nozzle_diameter=0.4,
+                maximum_nozzle_diameter=0.6
             ),
-            version="1.0.0",
-            last_updated=datetime.now()
+            last_updated=datetime.now().isoformat()
         )
         materials.append(bio_pet)
 
         # Hemp-based PLA
         hemp_pla = MaterialPreset(
+            id="hemp_pla",
             name="Hemp PLA",
             manufacturer="Generic",
             material_type=MaterialType.BIODEGRADABLE,
             category=MaterialCategory.SUSTAINABLE,
             description="PLA composite with hemp fibers for sustainability",
+            cost_per_kg=34.0,
             properties=MaterialProperties(
                 density_g_cm3=1.3,
                 melting_point=155.0,
@@ -559,18 +563,18 @@ class MaterialPresetManager:
                 bed_temperature=65,
                 print_speed=40,
                 first_layer_speed=20,
-                layer_height=0.2,
-                infill_density=30
+                layer_height_recommended=0.2,
+                infill_density_min=20,
+                infill_density_max=50
             ),
             compatibility=CompatibilityInfo(
-                printer_types=[PrinterType.FDM],
-                nozzle_sizes_mm=[0.4, 0.6, 0.8],
-                max_print_speed=45,
-                requires_heated_bed=False,
-                requires_enclosure=False
+                compatible_printers={PrinterType.FDM},
+                compatible_nozzle_materials={"steel", "hardened_steel"},
+                minimum_nozzle_diameter=0.4,
+                maximum_nozzle_diameter=0.8,
+                requires_hardened_nozzle=True
             ),
-            version="1.0.0",
-            last_updated=datetime.now()
+            last_updated=datetime.now().isoformat()
         )
         materials.append(hemp_pla)
 

@@ -440,3 +440,105 @@ def run_workflow_api():
         }
         _WORKFLOW_RUNS.append(fail_record)
         return jsonify({"success": False, "error": str(exc), "workflow": fail_record}), 500
+
+
+def _resolve_upload_for_postprocess(file_id: str) -> Optional[Path]:
+    upload_dir = Path(current_app.config["UPLOAD_FOLDER"])
+    results_dir = Path(current_app.config.get("RESULTS_FOLDER", upload_dir))
+    for base in (upload_dir, results_dir):
+        if not base.exists():
+            continue
+        direct = base / file_id
+        if direct.is_file():
+            return direct
+        matches = list(base.glob(f"{file_id}_*"))
+        if matches:
+            return matches[0]
+    return None
+
+
+@materials_workflow_bp.route("/mesh/smooth/<file_id>", methods=["POST"])
+def smooth_mesh_endpoint(file_id: str):
+    """Apply volume-preserving Taubin smoothing to an uploaded 3D mesh."""
+    from ..core.analysis.mesh_postprocess import smooth_mesh_taubin
+
+    mesh_path = _resolve_upload_for_postprocess(file_id)
+    if not mesh_path:
+        return jsonify({"success": False, "error": "File not found"}), 404
+
+    payload = request.get_json(silent=True) or {}
+    iterations = max(1, min(50, int(payload.get("iterations", 8))))
+    lamb = max(0.05, min(0.95, float(payload.get("lamb", 0.5))))
+    nu = max(0.05, min(0.99, float(payload.get("nu", 0.53))))
+
+    try:
+        mesh = load_mesh(mesh_path)
+        smoothed, res = smooth_mesh_taubin(mesh, iterations=iterations, lamb=lamb, nu=nu)
+
+        out_id = str(uuid.uuid4())
+        out_name = f"{out_id}_smoothed.stl"
+        results_dir = Path(current_app.config["RESULTS_FOLDER"])
+        upload_dir = Path(current_app.config["UPLOAD_FOLDER"])
+        results_dir.mkdir(parents=True, exist_ok=True)
+        upload_dir.mkdir(parents=True, exist_ok=True)
+
+        smoothed.export(str(results_dir / out_name))
+        smoothed.export(str(upload_dir / out_name))
+
+        return jsonify(
+            {
+                "success": True,
+                "file_id": out_id,
+                "stl_url": f"/results/{out_name}",
+                "viewer_url": f"/viewer?file={out_id}",
+                "smoothing": res.to_dict(),
+            }
+        ), 200
+    except Exception as exc:
+        logger.exception("Mesh smoothing failed")
+        return jsonify({"success": False, "error": str(exc)}), 500
+
+
+@materials_workflow_bp.route("/mesh/convert/<file_id>", methods=["POST"])
+def convert_mesh_endpoint(file_id: str):
+    """Convert an uploaded 3D mesh to STL, OBJ, PLY, GLB, 3MF, or OFF."""
+    from ..core.analysis.mesh_postprocess import export_mesh_format, SUPPORTED_EXPORT_FORMATS
+
+    mesh_path = _resolve_upload_for_postprocess(file_id)
+    if not mesh_path:
+        return jsonify({"success": False, "error": "File not found"}), 404
+
+    payload = request.get_json(silent=True) or {}
+    fmt = str(payload.get("format", "3mf")).strip().lower().lstrip(".")
+    if fmt not in SUPPORTED_EXPORT_FORMATS:
+        return jsonify(
+            {
+                "success": False,
+                "error": f"Unsupported format '{fmt}'. Supported: {', '.join(SUPPORTED_EXPORT_FORMATS)}",
+            }
+        ), 400
+
+    try:
+        mesh = load_mesh(mesh_path)
+        data, mime_type = export_mesh_format(mesh, fmt, model_name=mesh_path.stem)
+
+        out_id = str(uuid.uuid4())
+        out_name = f"{out_id}_export.{fmt}"
+        results_dir = Path(current_app.config["RESULTS_FOLDER"])
+        results_dir.mkdir(parents=True, exist_ok=True)
+        (results_dir / out_name).write_bytes(data)
+
+        return jsonify(
+            {
+                "success": True,
+                "format": fmt,
+                "mime_type": mime_type,
+                "filename": out_name,
+                "size_bytes": len(data),
+                "watertight": bool(mesh.is_watertight),
+                "download_url": f"/results/{out_name}",
+            }
+        ), 200
+    except Exception as exc:
+        logger.exception("Mesh format conversion failed")
+        return jsonify({"success": False, "error": str(exc)}), 500

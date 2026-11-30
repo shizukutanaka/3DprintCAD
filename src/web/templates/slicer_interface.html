@@ -326,6 +326,18 @@
         }
         const toggleBtn = document.getElementById('toggleSupportsBtn');
         if (toggleBtn) toggleBtn.style.display = 'none';
+        const supVol = document.getElementById('statSupportVol');
+        if (supVol) supVol.textContent = '-';
+        const supBtn = document.getElementById('downloadSupportsBtn');
+        if (supBtn) {
+            supBtn.classList.add('d-none');
+            supBtn.setAttribute('href', '#');
+        }
+        const combBtn = document.getElementById('downloadCombinedBtn');
+        if (combBtn) {
+            combBtn.classList.add('d-none');
+            combBtn.setAttribute('href', '#');
+        }
     }
 
     function displaySTLGeometry(geometry, name) {

@@ -122,6 +122,17 @@
                             <label for="colorPicker" style="font-size: 0.75rem; font-weight: 600; color: var(--ds-neutral-80); display: block; margin-bottom: var(--ds-space-050);">Color</label>
                             <input type="color" class="form-control form-control-color" id="colorPicker" value="#0052CC" style="width: 100%; height: 32px; border: 1px solid var(--ds-neutral-10); border-radius: var(--ds-border-radius); cursor: pointer;">
                         </div>
+                        <div style="margin-top: var(--ds-space-150); padding-top: var(--ds-space-150); border-top: 1px solid var(--ds-neutral-10);">
+                            <label for="clipAxisSelect" style="font-size: 0.75rem; font-weight: 600; color: var(--ds-neutral-80); display: block; margin-bottom: var(--ds-space-050);">Cross-Section Clip</label>
+                            <select class="form-select form-select-sm mb-1" id="clipAxisSelect" style="font-size: 0.75rem;">
+                                <option value="off" selected>Off</option>
+                                <option value="y">Horizontal (Y-Up)</option>
+                                <option value="x">X-Axis (Left-Right)</option>
+                                <option value="z">Z-Axis (Front-Back)</option>
+                            </select>
+                            <input type="range" class="form-range" id="clipPositionSlider" min="0" max="100" value="50" disabled>
+                            <div style="font-size: 0.7rem; color: var(--ds-neutral-60);" id="clipPositionLabel">Clip: Off</div>
+                        </div>
                     </div>
 
                     <div class="viewer-info">
@@ -236,6 +247,42 @@
                             <div id="hollowStatus" class="small text-muted">Hollows a closed STL with optional bottom drain hole.</div>
                         </div>
                     </div>
+                    <div class="col-md-6">
+                        <div class="p-3 border rounded bg-light h-100">
+                            <h6 class="mb-2">Taubin Surface Smoothing</h6>
+                            <div class="row g-2 align-items-end mb-2">
+                                <div class="col-6">
+                                    <label for="smoothIterInput" class="form-label small mb-1">Iterations</label>
+                                    <input type="number" min="1" max="50" value="8" class="form-control form-control-sm" id="smoothIterInput">
+                                </div>
+                                <div class="col-6 d-grid">
+                                    <button type="button" class="btn btn-sm btn-primary-custom" id="applySmoothBtn">Smooth Mesh</button>
+                                </div>
+                            </div>
+                            <div id="smoothStatus" class="small text-muted">Volume-preserving Taubin smoothing removes voxel stair-stepping.</div>
+                        </div>
+                    </div>
+                    <div class="col-md-6">
+                        <div class="p-3 border rounded bg-light h-100">
+                            <h6 class="mb-2">Multi-Format 3D Export</h6>
+                            <div class="row g-2 align-items-end mb-2">
+                                <div class="col-6">
+                                    <label for="exportFormatSelect" class="form-label small mb-1">Format</label>
+                                    <select class="form-select form-select-sm" id="exportFormatSelect">
+                                        <option value="3mf" selected>3MF (Bambu / Prusa / Cura)</option>
+                                        <option value="obj">OBJ (Wavefront)</option>
+                                        <option value="ply">PLY (Polygon)</option>
+                                        <option value="glb">GLB (glTF Binary)</option>
+                                        <option value="stl">STL (Binary)</option>
+                                    </select>
+                                </div>
+                                <div class="col-6 d-grid">
+                                    <button type="button" class="btn btn-sm btn-primary-custom" id="exportMeshBtn">Convert &amp; Export</button>
+                                </div>
+                            </div>
+                            <div id="exportStatus" class="small text-muted">Export the current mesh to 3MF, OBJ, PLY, GLB, or STL.</div>
+                        </div>
+                    </div>
                 </div>
             </div>
         </div>
@@ -252,6 +299,7 @@
     let normalsHelper = null;
     let grid = null;
     let currentViewerFileId = null;
+    let clipPlane = new THREE.Plane(new THREE.Vector3(0, 0, -1), 0);
     const container = document.getElementById('viewer-container');
 
     function applyHeatmapVertexColors(geometry) {
@@ -450,6 +498,7 @@
         if (document.getElementById('heatmapToggle')?.checked) {
             toggleHeatmap();
         }
+        updateClippingPlane();
 
         const vertCount = geometry.attributes.position ? geometry.attributes.position.count : 0;
         const faceCount = geometry.index
@@ -681,11 +730,93 @@
         }
     }
 
+    function updateClippingPlane() {
+        const axisEl = document.getElementById('clipAxisSelect');
+        const sliderEl = document.getElementById('clipPositionSlider');
+        const labelEl = document.getElementById('clipPositionLabel');
+        if (!axisEl || !sliderEl || !labelEl) return;
+
+        const axis = axisEl.value || 'off';
+        if (axis === 'off' || !mesh) {
+            sliderEl.disabled = (axis === 'off');
+            labelEl.textContent = 'Clip: Off';
+            if (mesh && mesh.material) {
+                mesh.material.clippingPlanes = [];
+                mesh.material.side = THREE.FrontSide;
+                mesh.material.needsUpdate = true;
+            }
+            return;
+        }
+
+        sliderEl.disabled = false;
+        const pct = parseFloat(sliderEl.value || '50') / 100.0;
+        const box = new THREE.Box3().setFromObject(mesh);
+        let normal = new THREE.Vector3(0, 0, -1);
+        let minVal = box.min.z;
+        let maxVal = box.max.z;
+        if (axis === 'x') {
+            normal = new THREE.Vector3(-1, 0, 0);
+            minVal = box.min.x;
+            maxVal = box.max.x;
+        } else if (axis === 'y') {
+            normal = new THREE.Vector3(0, -1, 0);
+            minVal = box.min.y;
+            maxVal = box.max.y;
+        }
+        const cutPos = minVal + (maxVal - minVal) * pct;
+        clipPlane.set(normal, cutPos);
+        if (mesh.material) {
+            mesh.material.clippingPlanes = [clipPlane];
+            mesh.material.side = THREE.DoubleSide;
+            mesh.material.needsUpdate = true;
+        }
+        labelEl.textContent = `Clip ${axis.toUpperCase()}: ${Math.round(pct * 100)}%`;
+    }
+
+    async function applyViewerSmooth() {
+        const statusEl = document.getElementById('smoothStatus');
+        if (!currentViewerFileId) {
+            statusEl.innerHTML = '<span class="text-warning">Open an STL file first.</span>';
+            return;
+        }
+        statusEl.textContent = 'Running Taubin smoothing...';
+        try {
+            const iterations = parseInt(document.getElementById('smoothIterInput').value || '8', 10);
+            const resp = await axios.post(`/api/mesh/smooth/${currentViewerFileId}`, { iterations });
+            const d = resp.data;
+            const s = d.smoothing;
+            currentViewerFileId = d.file_id;
+            statusEl.innerHTML = `Smoothed (${s.iterations} iter, vol Δ ${s.volume_change_pct}%, watertight=${s.watertight}) · <a href="${d.stl_url}" download>Download STL</a>`;
+            loadSTLFromUrl(d.stl_url, 'Smoothed STL', d.file_id);
+        } catch (err) {
+            statusEl.innerHTML = `<span class="text-danger">${err?.response?.data?.error || err.message}</span>`;
+        }
+    }
+
+    async function applyViewerExport() {
+        const statusEl = document.getElementById('exportStatus');
+        if (!currentViewerFileId) {
+            statusEl.innerHTML = '<span class="text-warning">Open an STL file first.</span>';
+            return;
+        }
+        const fmt = document.getElementById('exportFormatSelect').value || '3mf';
+        statusEl.textContent = `Converting to ${fmt.toUpperCase()}...`;
+        try {
+            const resp = await axios.post(`/api/mesh/convert/${currentViewerFileId}`, { format: fmt });
+            const d = resp.data;
+            const kb = (d.size_bytes / 1024).toFixed(1);
+            statusEl.innerHTML = `Ready (${d.format.toUpperCase()}, ${kb} KB) · <a href="${d.download_url}" download="${d.filename}">Download .${d.format}</a>`;
+        } catch (err) {
+            statusEl.innerHTML = `<span class="text-danger">${err?.response?.data?.error || err.message}</span>`;
+        }
+    }
+
     function changeMaterial() {
         if (!mesh) return;
         const oldMat = mesh.material;
         mesh.material = createMaterial();
         oldMat.dispose();
+        updateClippingPlane();
     }
 
     function changeColor() {
@@ -769,6 +900,7 @@
         renderer = new THREE.WebGLRenderer({ antialias: true });
         renderer.setPixelRatio(window.devicePixelRatio || 1);
         renderer.setSize(w, h);
+        renderer.localClippingEnabled = true;
         renderer.shadowMap.enabled = true;
         renderer.shadowMap.type = THREE.PCFSoftShadowMap;
         container.appendChild(renderer.domElement);
@@ -815,6 +947,10 @@
         document.getElementById('colorPicker').addEventListener('change', changeColor);
         document.getElementById('applyTransformBtn').addEventListener('click', applyViewerTransform);
         document.getElementById('applyHollowBtn').addEventListener('click', applyViewerHollow);
+        document.getElementById('applySmoothBtn').addEventListener('click', applyViewerSmooth);
+        document.getElementById('exportMeshBtn').addEventListener('click', applyViewerExport);
+        document.getElementById('clipAxisSelect').addEventListener('change', updateClippingPlane);
+        document.getElementById('clipPositionSlider').addEventListener('input', updateClippingPlane);
 
         // Drag-and-drop STL directly onto 3D viewport
         container.addEventListener('dragover', (e) => {

@@ -154,10 +154,14 @@
                         const dl = data.download_url
                             ? `<br><a href="${data.download_url}" class="btn btn-sm btn-outline-primary mt-2" download>Download Optimized STL</a>`
                             : '';
+                        const objVal = Number(r.final_objective);
+                        const objText = (objVal !== 0 && Math.abs(objVal) < 0.01)
+                            ? objVal.toExponential(3)
+                            : objVal.toFixed(4);
                         results.innerHTML = `
                             <div class="alert alert-success mb-0">
                                 <strong>Converged:</strong> ${r.convergence_achieved ? 'Yes' : 'No'} (${r.iterations_used} iter)<br>
-                                <strong>Objective:</strong> ${Number(r.final_objective).toFixed(4)}<br>
+                                <strong>Objective:</strong> ${objText}<br>
                                 <strong>Volume Fraction:</strong> ${(Number(r.final_volume_fraction) * 100).toFixed(1)}%${dl}
                             </div>`;
                     } else {

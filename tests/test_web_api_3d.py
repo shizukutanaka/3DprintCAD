@@ -170,7 +170,7 @@ class TestWebAPI3DWorkflows:
             data={
                 "file": (io.BytesIO(_stl_bytes(valid_cube_mesh)), "cube.stl"),
                 "volume_fraction": "0.5",
-                "max_iterations": "3",
+                "max_iterations": "10",
             },
             content_type="multipart/form-data",
             environ_base={"REMOTE_ADDR": "10.4.0.1"},
@@ -178,6 +178,10 @@ class TestWebAPI3DWorkflows:
         assert resp.status_code == 200
         data = resp.get_json()
         assert data["success"] is True
+        opt = data["optimization_result"]
+        assert opt["iterations_used"] > 0
+        assert opt["final_objective"] > 0.0
+        assert 0.4 <= opt["final_volume_fraction"] <= 0.6
         assert "download_url" in data
         model_id = data["id"]
 
@@ -187,6 +191,11 @@ class TestWebAPI3DWorkflows:
         )
         assert dl.status_code == 200
         assert len(dl.data) > 0
+        opt_mesh = trimesh.load(io.BytesIO(dl.data), file_type="stl")
+        assert opt_mesh.is_watertight
+        assert opt_mesh.is_volume
+        assert len(opt_mesh.faces) > len(valid_cube_mesh.faces)
+        assert 0.35 * valid_cube_mesh.volume <= abs(opt_mesh.volume) <= 0.65 * valid_cube_mesh.volume
 
     def test_structural_simulation_endpoint(self, web_client, valid_cube_mesh):
         resp = web_client.post(

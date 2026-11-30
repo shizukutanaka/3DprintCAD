@@ -174,8 +174,15 @@
         <div id="preview-container">
             <div class="slicer-toolbar">
                 <input type="file" id="slicerFileInput" accept=".stl" style="display: none;">
+                <input type="file" id="slicerGcodeInput" accept=".gcode,.gco,.g" style="display: none;">
                 <button type="button" class="btn btn-sm btn-primary" id="slicerOpenBtn">
                     <i class="bi bi-folder2-open"></i> Open STL
+                </button>
+                <button type="button" class="btn btn-sm btn-outline-info" id="slicerOpenGcodeBtn">
+                    <i class="bi bi-code-slash"></i> Open G-code
+                </button>
+                <button type="button" class="btn btn-sm btn-warning" id="toggleToolpathViewBtn" style="display: none;">
+                    <i class="bi bi-bezier2"></i> 3D Toolpaths
                 </button>
                 <button type="button" class="btn btn-sm btn-outline-light" id="toggleSupportsBtn" style="display: none;">
                     <i class="bi bi-eye"></i> Hide Supports
@@ -184,11 +191,31 @@
             </div>
 
             <div class="layer-slider-bar" id="layerSliderBar">
-                <div class="d-flex justify-content-between small mb-1">
-                    <span>Layer <strong id="currentLayerNum">1</strong> / <span id="totalLayerNum">1</span></span>
+                <div class="d-flex justify-content-between align-items-center small mb-1 flex-wrap gap-2">
+                    <div class="d-flex align-items-center gap-2">
+                        <button type="button" class="btn btn-xs btn-outline-light py-0 px-2" id="playLayersBtn" title="Play/Pause layer build-up">
+                            <i class="bi bi-play-fill"></i>
+                        </button>
+                        <span>Layer <strong id="currentLayerNum">1</strong> / <span id="totalLayerNum">1</span></span>
+                    </div>
                     <span id="currentLayerMeta">Z = 0.00 mm</span>
                 </div>
-                <input type="range" class="form-range" id="layerSlider" min="0" max="0" value="0">
+                <input type="range" class="form-range mb-1" id="layerSlider" min="0" max="0" value="0">
+                <div id="toolpathLegendBar" class="d-flex justify-content-between align-items-center flex-wrap gap-2 small" style="display: none !important;">
+                    <div class="d-flex align-items-center gap-2 flex-wrap">
+                        <span><span style="display:inline-block;width:10px;height:10px;background:#f97316;border-radius:2px;"></span> Perimeters</span>
+                        <span><span style="display:inline-block;width:10px;height:10px;background:#06b6d4;border-radius:2px;"></span> Infill</span>
+                        <span><span style="display:inline-block;width:10px;height:10px;background:#a855f7;border-radius:2px;"></span> Supports</span>
+                        <span><span style="display:inline-block;width:10px;height:10px;background:#facc15;border-radius:2px;"></span> Active Layer</span>
+                    </div>
+                    <div class="d-flex align-items-center gap-2">
+                        <div class="form-check form-check-inline mb-0">
+                            <input class="form-check-input" type="checkbox" id="showTravelToggle">
+                            <label class="form-check-label" for="showTravelToggle">Travel</label>
+                        </div>
+                        <span id="toolpathStatsBadge" class="text-info"></span>
+                    </div>
+                </div>
             </div>
         </div>
     </div>
@@ -294,6 +321,11 @@
     let currentFile = null;
     let currentFileId = null;
     let sliceLayers = [];
+    let gcodePreviewData = null;
+    let gcodeRootGroup = null;
+    let gcodeLayerGroups = [];
+    let toolpathMode = false;
+    let playTimer = null;
     let modelMinZ = 0;
     let modelMaxZ = 10;
     let modelCenterX = 0;
@@ -380,8 +412,177 @@
         }
     }
 
+    function clearGcodeToolpaths() {
+        stopLayerPlayback();
+        if (gcodeRootGroup) {
+            gcodeRootGroup.traverse((obj) => {
+                if (obj.geometry) obj.geometry.dispose();
+                if (obj.material) obj.material.dispose();
+            });
+            scene.remove(gcodeRootGroup);
+            gcodeRootGroup = null;
+        }
+        gcodeLayerGroups = [];
+        gcodePreviewData = null;
+        toolpathMode = false;
+        const toggleBtn = document.getElementById('toggleToolpathViewBtn');
+        if (toggleBtn) toggleBtn.style.display = 'none';
+        const legendBar = document.getElementById('toolpathLegendBar');
+        if (legendBar) legendBar.style.setProperty('display', 'none', 'important');
+        if (mesh && mesh.material) {
+            mesh.material.transparent = false;
+            mesh.material.opacity = 1.0;
+            mesh.material.needsUpdate = true;
+            mesh.visible = true;
+        }
+    }
+
+    function stopLayerPlayback() {
+        if (playTimer) {
+            clearInterval(playTimer);
+            playTimer = null;
+        }
+        const btn = document.getElementById('playLayersBtn');
+        if (btn) btn.innerHTML = '<i class="bi bi-play-fill"></i>';
+    }
+
+    function setToolpathMode(enabled) {
+        toolpathMode = Boolean(enabled && gcodeLayerGroups.length > 0);
+        if (gcodeRootGroup) gcodeRootGroup.visible = toolpathMode;
+        if (slicePlane) slicePlane.visible = !toolpathMode && sliceLayers.length > 0;
+        if (mesh && mesh.material) {
+            if (toolpathMode) {
+                mesh.material.transparent = true;
+                mesh.material.opacity = 0.14;
+                mesh.material.depthWrite = false;
+            } else {
+                mesh.material.transparent = false;
+                mesh.material.opacity = 1.0;
+                mesh.material.depthWrite = true;
+            }
+            mesh.material.needsUpdate = true;
+        }
+        const toggleBtn = document.getElementById('toggleToolpathViewBtn');
+        if (toggleBtn && gcodeLayerGroups.length > 0) {
+            toggleBtn.style.display = 'inline-block';
+            toggleBtn.innerHTML = toolpathMode
+                ? '<i class="bi bi-box"></i> Model View'
+                : '<i class="bi bi-bezier2"></i> 3D Toolpaths';
+        }
+        const legendBar = document.getElementById('toolpathLegendBar');
+        if (legendBar) {
+            if (toolpathMode) {
+                legendBar.style.removeProperty('display');
+            } else {
+                legendBar.style.setProperty('display', 'none', 'important');
+            }
+        }
+        const slider = document.getElementById('layerSlider');
+        if (slider) updateLayerPreview(slider.value);
+    }
+
+    function buildGcodeToolpaths(preview, labelText) {
+        clearGcodeToolpaths();
+        if (!preview || !Array.isArray(preview.layers) || preview.layers.length === 0) return;
+
+        gcodePreviewData = preview;
+        const bmin = preview.bounds_min || [0, 0, 0];
+        const bmax = preview.bounds_max || [20, 20, 20];
+        const cx = (bmin[0] + bmax[0]) / 2;
+        const cy = (bmin[1] + bmax[1]) / 2;
+        const spanX = Math.max(bmax[0] - bmin[0], 1e-3);
+        const spanY = Math.max(bmax[1] - bmin[1], 1e-3);
+        const spanZ = Math.max(bmax[2] - bmin[2], 1e-3);
+        const scale = mesh ? modelScale : (75 / Math.max(spanX, spanY, spanZ, 1e-3));
+
+        gcodeRootGroup = new THREE.Group();
+        const catColors = {
+            perimeter: 0xf97316,
+            infill: 0x06b6d4,
+            support: 0xa855f7,
+            travel: 0x60a5fa
+        };
+
+        for (let i = 0; i < preview.layers.length; i++) {
+            const layer = preview.layers[i];
+            const layerGroup = new THREE.Group();
+            layerGroup.userData.layerIdx = i;
+
+            for (const cat of ['perimeter', 'infill', 'support', 'travel']) {
+                const segs = layer[cat];
+                if (!segs || !segs.length) continue;
+                const positions = new Float32Array(segs.length * 6);
+                for (let s = 0; s < segs.length; s++) {
+                    const seg = segs[s];
+                    const base = s * 6;
+                    positions[base]     = (seg[0] - cx) * scale;
+                    positions[base + 1] = seg[2] * scale;
+                    positions[base + 2] = -(seg[1] - cy) * scale;
+                    positions[base + 3] = (seg[3] - cx) * scale;
+                    positions[base + 4] = seg[5] * scale;
+                    positions[base + 5] = -(seg[4] - cy) * scale;
+                }
+                const geom = new THREE.BufferGeometry();
+                geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+                const mat = new THREE.LineBasicMaterial({
+                    color: catColors[cat],
+                    transparent: cat === 'travel',
+                    opacity: cat === 'travel' ? 0.35 : 0.95
+                });
+                const lines = new THREE.LineSegments(geom, mat);
+                lines.userData.category = cat;
+                lines.userData.baseColor = catColors[cat];
+                if (cat === 'travel') {
+                    lines.visible = Boolean(document.getElementById('showTravelToggle')?.checked);
+                }
+                layerGroup.add(lines);
+            }
+            gcodeRootGroup.add(layerGroup);
+            gcodeLayerGroups.push(layerGroup);
+        }
+
+        scene.add(gcodeRootGroup);
+
+        // Update slider to match parsed G-code layers
+        const slider = document.getElementById('layerSlider');
+        slider.min = '0';
+        slider.max = String(preview.layers.length - 1);
+        slider.value = String(preview.layers.length - 1);
+        document.getElementById('totalLayerNum').textContent = String(preview.layers.length);
+        document.getElementById('layerSliderBar').style.display = 'block';
+
+        const filM = (Number(preview.total_extrusion_mm || 0) / 1000.0).toFixed(2);
+        const sc = preview.segment_counts || {};
+        const statsBadge = document.getElementById('toolpathStatsBadge');
+        if (statsBadge) {
+            statsBadge.textContent = `Filament ${filM} m · ${sc.perimeter || 0} perim · ${sc.infill || 0} infill`;
+        }
+        if (labelText && !mesh) {
+            document.getElementById('slicerModelLabel').textContent = labelText;
+            camera.position.set(95, 80, 95);
+            controls.target.set(0, (spanZ * scale) / 2, 0);
+            controls.update();
+        }
+        setToolpathMode(true);
+    }
+
+    async function loadGcodeToolpathsFromUrl(gcodeUrl) {
+        if (!gcodeUrl) return;
+        const filename = gcodeUrl.split('/').pop();
+        if (!filename) return;
+        try {
+            const resp = await axios.get(`/api/gcode/preview/${encodeURIComponent(filename)}`);
+            if (resp.data && resp.data.preview) {
+                buildGcodeToolpaths(resp.data.preview, filename);
+            }
+        } catch (err) {
+            console.warn('Could not load 3D G-code toolpath preview:', err);
+        }
+    }
+
     function displaySTLGeometry(geometry, name) {
         clearSupportMesh();
+        clearGcodeToolpaths();
         if (mesh) {
             scene.remove(mesh);
             mesh.geometry.dispose();
@@ -554,6 +755,35 @@
     }
 
     function updateLayerPreview(index) {
+        const showTravel = Boolean(document.getElementById('showTravelToggle')?.checked);
+        if (toolpathMode && gcodePreviewData && gcodeLayerGroups.length > 0) {
+            const idx = Math.max(0, Math.min(gcodeLayerGroups.length - 1, Number(index)));
+            const layer = gcodePreviewData.layers[idx];
+            document.getElementById('currentLayerNum').textContent = String(idx + 1);
+            const pCount = (layer.perimeter || []).length;
+            const iCount = (layer.infill || []).length;
+            const sCount = (layer.support || []).length;
+            document.getElementById('currentLayerMeta').textContent =
+                `Z = ${Number(layer.z).toFixed(2)} mm · ${pCount} perim · ${iCount} infill${sCount ? ` · ${sCount} sup` : ''}`;
+
+            for (let i = 0; i < gcodeLayerGroups.length; i++) {
+                const grp = gcodeLayerGroups[i];
+                const vis = i <= idx;
+                grp.visible = vis;
+                if (!vis) continue;
+                const isTop = (i === idx);
+                for (const child of grp.children) {
+                    const cat = child.userData.category;
+                    if (cat === 'travel') {
+                        child.visible = showTravel;
+                    } else {
+                        child.material.color.setHex(isTop ? 0xfacc15 : child.userData.baseColor);
+                    }
+                }
+            }
+            return;
+        }
+
         if (!sliceLayers.length) return;
         const idx = Math.max(0, Math.min(sliceLayers.length - 1, Number(index)));
         const layer = sliceLayers[idx];
@@ -630,7 +860,9 @@
                 exportBtn.setAttribute('href', data.gcode_url);
                 exportBtn.classList.remove('disabled');
                 exportBtn.removeAttribute('aria-disabled');
-                statusEl.innerHTML = '<div class="alert alert-success py-1 px-2 mb-0"><small>Slicing complete. G-code ready to export.</small></div>';
+                statusEl.innerHTML = '<div class="alert alert-success py-1 px-2 mb-0"><small>Slicing complete. Loading 3D G-code toolpaths...</small></div>';
+                await loadGcodeToolpathsFromUrl(data.gcode_url);
+                statusEl.innerHTML = '<div class="alert alert-success py-1 px-2 mb-0"><small>Slicing complete. 3D G-code toolpaths ready.</small></div>';
             } else {
                 statusEl.innerHTML = '<div class="alert alert-warning py-1 px-2 mb-0"><small>Sliced, but G-code file was not generated.</small></div>';
             }
@@ -711,6 +943,60 @@
         });
         document.getElementById('slicerOpenBtn').addEventListener('click', () => {
             document.getElementById('slicerFileInput').click();
+        });
+        document.getElementById('slicerOpenGcodeBtn').addEventListener('click', () => {
+            document.getElementById('slicerGcodeInput').click();
+        });
+        document.getElementById('slicerGcodeInput').addEventListener('change', async (e) => {
+            const file = e.target.files?.[0];
+            if (!file) return;
+            const statusEl = document.getElementById('slicerStatus');
+            statusEl.innerHTML = '<div class="alert alert-info py-1 px-2 mb-0"><small>Parsing 3D G-code toolpaths...</small></div>';
+            try {
+                const fd = new FormData();
+                fd.append('file', file);
+                const resp = await axios.post('/api/gcode/preview', fd);
+                if (resp.data && resp.data.preview) {
+                    const p = resp.data.preview;
+                    document.getElementById('statLayers').textContent = String(p.layer_count || 0);
+                    buildGcodeToolpaths(p, file.name);
+                    statusEl.innerHTML = `<div class="alert alert-success py-1 px-2 mb-0"><small>Loaded ${p.layer_count} G-code layers (${(p.total_extrusion_mm / 1000).toFixed(2)} m filament).</small></div>`;
+                }
+            } catch (err) {
+                const msg = err?.response?.data?.error || err.message;
+                statusEl.innerHTML = `<div class="alert alert-danger py-1 px-2 mb-0"><small>G-code parse failed: ${msg}</small></div>`;
+            }
+        });
+        document.getElementById('toggleToolpathViewBtn').addEventListener('click', () => {
+            setToolpathMode(!toolpathMode);
+        });
+        document.getElementById('showTravelToggle').addEventListener('change', () => {
+            const slider = document.getElementById('layerSlider');
+            if (slider) updateLayerPreview(slider.value);
+        });
+        document.getElementById('playLayersBtn').addEventListener('click', () => {
+            const slider = document.getElementById('layerSlider');
+            const btn = document.getElementById('playLayersBtn');
+            if (!slider || Number(slider.max) <= 0) return;
+            if (playTimer) {
+                stopLayerPlayback();
+                return;
+            }
+            if (Number(slider.value) >= Number(slider.max)) {
+                slider.value = '0';
+                updateLayerPreview(0);
+            }
+            btn.innerHTML = '<i class="bi bi-pause-fill"></i>';
+            playTimer = setInterval(() => {
+                const cur = Number(slider.value);
+                const max = Number(slider.max);
+                if (cur >= max) {
+                    stopLayerPlayback();
+                    return;
+                }
+                slider.value = String(cur + 1);
+                updateLayerPreview(cur + 1);
+            }, 90);
         });
         document.getElementById('slicerFileInput').addEventListener('change', async (e) => {
             const file = e.target.files?.[0];

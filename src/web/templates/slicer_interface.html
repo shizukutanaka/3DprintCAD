@@ -649,7 +649,7 @@
         }
         statusEl.textContent = 'Packing parts on 220×220 mm plate...';
         try {
-            const fileId = await ensureUploadedFileId();
+            const fileId = await ensureUploaded();
             const copies = parseInt(document.getElementById('nestCopiesInput').value || '4', 10);
             const spacing = parseFloat(document.getElementById('nestSpacingInput').value || '4');
             const resp = await axios.post(`/api/nest/${fileId}`, {
@@ -679,7 +679,7 @@
         }
         statusEl.textContent = 'Splitting mesh into watertight halves...';
         try {
-            const fileId = await ensureUploadedFileId();
+            const fileId = await ensureUploaded();
             const axis = document.getElementById('splitAxisSelect').value || 'z';
             const ratio = parseFloat(document.getElementById('splitRatioInput').value || '50') / 100.0;
             const resp = await axios.post(`/api/split/${fileId}`, { axis, ratio });

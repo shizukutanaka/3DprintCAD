@@ -167,3 +167,40 @@ def advanced_slice_endpoint(file_id: str):
     except Exception as exc:
         logger.exception("Advanced slicing failed")
         return jsonify({"success": False, "error": f"Advanced slicing failed: {exc}"}), 500
+
+
+@slicer_advanced_bp.route("/slicer/thermal-risk/<file_id>", methods=["POST"])
+def thermal_risk_endpoint(file_id: str):
+    """Run 3D FDM thermal warping, layer-cooling, and Z-necking delamination analysis."""
+    mesh_path = _resolve_upload_path(file_id)
+    if not mesh_path:
+        return jsonify({"success": False, "error": "File not found"}), 404
+
+    data = request.get_json(silent=True) or {}
+    try:
+        from ..core.slicing.thermal_warping_sim import simulate_thermal_warping
+
+        material = str(data.get("material", "abs")).strip().lower()
+        bed_temp = data.get("bed_temp_c")
+        bed_temp_c = float(bed_temp) if bed_temp is not None and str(bed_temp).strip() != "" else None
+        chamber_temp_c = float(data.get("chamber_temp_c", 25.0))
+        print_speed_mm_s = float(data.get("print_speed_mm_s", 50.0))
+        infill_density = float(data.get("infill_density", 0.20))
+        if infill_density > 1.0:
+            infill_density = infill_density / 100.0
+
+        mesh = load_mesh(mesh_path)
+        result = simulate_thermal_warping(
+            mesh,
+            material=material,
+            bed_temp_c=bed_temp_c,
+            chamber_temp_c=chamber_temp_c,
+            print_speed_mm_s=print_speed_mm_s,
+            infill_density=infill_density,
+        )
+        return jsonify({"success": True, "file_id": file_id, "thermal_risk": result}), 200
+    except ValueError as exc:
+        return jsonify({"success": False, "error": str(exc)}), 400
+    except Exception as exc:
+        logger.exception("Thermal warping simulation failed")
+        return jsonify({"success": False, "error": f"Thermal risk simulation failed: {exc}"}), 500

@@ -63,11 +63,111 @@
                     <button type="submit" class="btn btn-primary-custom">Run Optimization</button>
                 </form>
             </div>
-             <div class="card-footer" style="display: none;" id="to-results-footer">
+            <div class="card-footer" style="display: none;" id="to-results-footer">
                  <h4 class="h6">Results</h4>
                  <div id="to-results"></div>
             </div>
         </div>
     </div>
 </div>
+{% endblock %}
+
+{% block extra_js %}
+<script nonce="{{ g.csp_nonce if g.csp_nonce else '' }}">
+    document.addEventListener('DOMContentLoaded', function () {
+        const saForm = document.getElementById('structural-analysis-form');
+        if (saForm) {
+            saForm.addEventListener('submit', async function (e) {
+                e.preventDefault();
+                const fileInput = document.getElementById('sa-file');
+                const material = document.getElementById('sa-material').value.toLowerCase();
+                const force = document.getElementById('sa-force').value;
+                const footer = document.getElementById('sa-results-footer');
+                const results = document.getElementById('sa-results');
+
+                if (!fileInput.files[0]) {
+                    footer.style.display = 'block';
+                    results.innerHTML = '<div class="alert alert-warning mb-0">Please select a 3D model file.</div>';
+                    return;
+                }
+
+                const formData = new FormData();
+                formData.append('file', fileInput.files[0]);
+                formData.append('material', material);
+                formData.append('force_magnitude', force);
+
+                footer.style.display = 'block';
+                results.innerHTML = '<div class="alert alert-info mb-0">Running structural analysis...</div>';
+
+                try {
+                    const resp = await fetch('/api/simulation/analyze', { method: 'POST', body: formData });
+                    const data = await resp.json();
+                    if (resp.ok && data.success) {
+                        const r = data.analysis_result;
+                        results.innerHTML = `
+                            <div class="alert alert-success mb-0">
+                                <strong>Converged:</strong> ${r.converged ? 'Yes' : 'No'} (${r.iterations} iter)<br>
+                                <strong>Material:</strong> ${data.material_used}<br>
+                                <strong>Max Displacement:</strong> ${Number(r.max_displacement).toExponential(3)}<br>
+                                <strong>Max Stress:</strong> ${Number(r.max_stress).toExponential(3)}<br>
+                                <strong>Max Strain:</strong> ${Number(r.max_strain).toExponential(3)}
+                            </div>`;
+                    } else {
+                        results.innerHTML = `<div class="alert alert-danger mb-0">Analysis failed: ${data.error || 'Unknown error'}</div>`;
+                    }
+                } catch (err) {
+                    results.innerHTML = `<div class="alert alert-danger mb-0">Request error: ${err.message}</div>`;
+                }
+            });
+        }
+
+        const toForm = document.getElementById('topo-optimization-form');
+        if (toForm) {
+            toForm.addEventListener('submit', async function (e) {
+                e.preventDefault();
+                const fileInput = document.getElementById('to-file');
+                const rawVol = parseFloat(document.getElementById('to-volume-fraction').value || '30');
+                const volumeFraction = rawVol > 1 ? rawVol / 100.0 : rawVol;
+                const maxIterations = document.getElementById('to-iterations').value || '5';
+                const footer = document.getElementById('to-results-footer');
+                const results = document.getElementById('to-results');
+
+                if (!fileInput.files[0]) {
+                    footer.style.display = 'block';
+                    results.innerHTML = '<div class="alert alert-warning mb-0">Please select a 3D model file.</div>';
+                    return;
+                }
+
+                const formData = new FormData();
+                formData.append('file', fileInput.files[0]);
+                formData.append('volume_fraction', String(volumeFraction));
+                formData.append('max_iterations', String(maxIterations));
+
+                footer.style.display = 'block';
+                results.innerHTML = '<div class="alert alert-info mb-0">Running topology optimization...</div>';
+
+                try {
+                    const resp = await fetch('/api/topology/optimize', { method: 'POST', body: formData });
+                    const data = await resp.json();
+                    if (resp.ok && data.success) {
+                        const r = data.optimization_result;
+                        const dl = data.download_url
+                            ? `<br><a href="${data.download_url}" class="btn btn-sm btn-outline-primary mt-2" download>Download Optimized STL</a>`
+                            : '';
+                        results.innerHTML = `
+                            <div class="alert alert-success mb-0">
+                                <strong>Converged:</strong> ${r.convergence_achieved ? 'Yes' : 'No'} (${r.iterations_used} iter)<br>
+                                <strong>Objective:</strong> ${Number(r.final_objective).toFixed(4)}<br>
+                                <strong>Volume Fraction:</strong> ${(Number(r.final_volume_fraction) * 100).toFixed(1)}%${dl}
+                            </div>`;
+                    } else {
+                        results.innerHTML = `<div class="alert alert-danger mb-0">Optimization failed: ${data.error || 'Unknown error'}</div>`;
+                    }
+                } catch (err) {
+                    results.innerHTML = `<div class="alert alert-danger mb-0">Request error: ${err.message}</div>`;
+                }
+            });
+        }
+    });
+</script>
 {% endblock %}

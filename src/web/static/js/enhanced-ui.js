@@ -6,9 +6,9 @@
 class EnhancedUI {
     constructor() {
         this.init();
-        this.setupEventListeners();
-        this.setupAccessibility();
-        this.setupInternationalization();
+        if (typeof this.setupEventListeners === 'function') this.setupEventListeners();
+        if (typeof this.setupAccessibility === 'function') this.setupAccessibility();
+        if (typeof this.setupInternationalization === 'function') this.setupInternationalization();
     }
 
     init() {

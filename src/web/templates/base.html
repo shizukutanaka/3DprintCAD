@@ -3,6 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="csrf-token" content="{{ csrf_token() }}">
     <title>{% block title %}{{ t('ui.title') }}{% endblock %}</title>
 
     <!-- Bootstrap CSS -->
@@ -1441,6 +1442,30 @@
     <script src="{{ url_for('static', filename='js/bootstrap.bundle.min.js') }}" nonce="{{ g.csp_nonce if g.csp_nonce else '' }}"></script>
     <!-- Axios for API calls -->
     <script src="{{ url_for('static', filename='js/axios.min.js') }}" nonce="{{ g.csp_nonce if g.csp_nonce else '' }}"></script>
+    <script nonce="{{ g.csp_nonce if g.csp_nonce else '' }}">
+        (function () {
+            const meta = document.querySelector('meta[name="csrf-token"]');
+            const csrfToken = meta ? meta.getAttribute('content') : '';
+            if (csrfToken) {
+                if (window.axios) {
+                    window.axios.defaults.headers.common['X-CSRFToken'] = csrfToken;
+                }
+                const origFetch = window.fetch;
+                window.fetch = function (input, init) {
+                    const opts = Object.assign({}, init || {});
+                    const method = (opts.method || 'GET').toUpperCase();
+                    if (!['GET', 'HEAD', 'OPTIONS', 'TRACE'].includes(method)) {
+                        const headers = new Headers(opts.headers || {});
+                        if (!headers.has('X-CSRFToken')) {
+                            headers.set('X-CSRFToken', csrfToken);
+                        }
+                        opts.headers = headers;
+                    }
+                    return origFetch.call(this, input, opts);
+                };
+            }
+        })();
+    </script>
     <!-- Client-side validation -->
     <script src="{{ url_for('static', filename='js/validation.js') }}" nonce="{{ g.csp_nonce if g.csp_nonce else '' }}"></script>
     <!-- Upload progress tracker -->

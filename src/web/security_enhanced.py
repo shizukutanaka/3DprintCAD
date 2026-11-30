@@ -76,7 +76,7 @@ def _configure_talisman(app: Flask, config_name: str) -> None:
         csp['script-src'].append("'unsafe-inline'")
         csp['style-src'].append("'unsafe-inline'")
 
-    # Initialize Talisman
+    # Initialize Talisman (CSP is managed by app.py's add_security_headers using g.csp_nonce)
     Talisman(
         app,
         force_https=(config_name == 'production'),
@@ -87,8 +87,7 @@ def _configure_talisman(app: Flask, config_name: str) -> None:
         session_cookie_secure=(config_name == 'production'),
         session_cookie_http_only=True,
         session_cookie_samesite='Lax',
-        content_security_policy=csp,
-        content_security_policy_nonce_in=['script-src', 'style-src'],
+        content_security_policy=None,
         referrer_policy='strict-origin-when-cross-origin',
         x_content_type_options='nosniff',
         frame_options='DENY',
@@ -110,16 +109,6 @@ def _configure_talisman(app: Flask, config_name: str) -> None:
             'accelerometer=()'
         )
         response.headers['X-Permitted-Cross-Domain-Policies'] = 'none'
-
-        # Add nonce to inline scripts if present
-        if hasattr(g, 'csp_nonce'):
-            response.headers['Content-Security-Policy'] = response.headers.get(
-                'Content-Security-Policy', ''
-            ).replace(
-                'script-src ',
-                f"script-src 'nonce-{g.csp_nonce}' "
-            )
-
         return response
 
 

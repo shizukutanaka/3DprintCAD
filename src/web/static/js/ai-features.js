@@ -86,6 +86,7 @@ class AIFeatures {
             // Hide analysis tools
             if (analysisContainer) analysisContainer.style.display = 'none';
         }
+    }
 
     runStructuralAnalysis() {
         const form = document.getElementById('structuralAnalysisForm');

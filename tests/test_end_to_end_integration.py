@@ -299,6 +299,9 @@ endsolid test_cube_with_hole
         get_memory_manager().start_monitoring()
         manifest = _write_hash_manifest(temp_dir, sample_stl_file)
 
+        # Record baseline RSS (earlier test modules may have loaded torch/scipy)
+        baseline_mb = get_memory_manager().get_system_stats().process_mb
+
         try:
             # Perform memory-intensive operations
             for i in range(5):
@@ -316,8 +319,7 @@ endsolid test_cube_with_hole
 
                 # Check memory usage hasn't grown excessively
                 stats = get_memory_manager().get_system_stats()
-                # Memory usage should be reasonable (< 1GB for test)
-                assert stats.process_mb < 1000
+                assert (stats.process_mb - baseline_mb) < 500
 
         finally:
             get_memory_manager().stop_monitoring()

@@ -6,6 +6,7 @@ import re
 import uuid
 import logging
 import time
+import numpy as np
 
 logger = logging.getLogger(__name__)
 
@@ -20,7 +21,12 @@ from ..core.security import (
     save_uploaded_file,
 )
 from ..core.analysis.topology_optimization import optimize_topology, TopologyOptimizationSettings, create_simple_load_case
-from ..core.simulation_based_design import analyze_structure, get_design_recommendations
+from ..core.simulation_based_design import (
+    analyze_structure,
+    get_design_recommendations,
+    LoadCondition,
+    BoundaryCondition,
+)
 from ..core.input_validator import (
     input_validator,
     MESH_VALIDATION_RULES,
@@ -71,17 +77,17 @@ def _resolve_uploaded_file(file_id: str) -> Path:
     if not FILE_ID_PATTERN.match(file_id):
         raise ValueError("Invalid file identifier")
 
-    upload_dir: Path = current_app.config['UPLOAD_FOLDER']
+    upload_dir = Path(current_app.config['UPLOAD_FOLDER']).resolve()
     matches = list(upload_dir.glob(f"{file_id}_*"))
     if len(matches) != 1:
         raise FileNotFoundError("File not found")
 
     stored = matches[0]
+    if stored.is_symlink():
+        raise ValueError("Symbolic links are not permitted")
     resolved = stored.resolve(strict=True)
     if resolved.is_dir():
         raise FileNotFoundError("File not found")
-    if resolved.is_symlink():
-        raise ValueError("Symbolic links are not permitted")
 
     try:
         resolved.relative_to(upload_dir)
@@ -245,9 +251,9 @@ def validate_mesh(file_id):
         sanitized_data = validation_result['sanitized_data']
 
         settings = mesh_validator.MeshValidationSettings(
-            min_wall_thickness=sanitized_data.get('min_wall_thickness', 0.8),
-            min_feature_size=sanitized_data.get('min_feature_size', 0.4),
-            max_overhang_angle=sanitized_data.get('max_overhang_angle', 60)
+            min_wall_thickness_mm=sanitized_data.get('min_wall_thickness', 0.8),
+            min_feature_size_mm=sanitized_data.get('min_feature_size', 0.4),
+            support_overhang_angle_deg=sanitized_data.get('max_overhang_angle', 60)
         )
 
         # Find file
@@ -273,8 +279,14 @@ def validate_mesh(file_id):
         recommender = RecommendationEngine()
         recommendations = recommender.generate_recommendations(validation_result)
 
+        validation_payload = validation_result.to_dict()
+        validation_payload['mesh_stats'] = {
+            'vertex_count': int(len(mesh.vertices)),
+            'face_count': int(len(mesh.faces)),
+        }
+
         return jsonify({
-            'validation': validation_result.to_dict(),
+            'validation': validation_payload,
             'recommendations': recommendations.to_dict()
         })
 
@@ -314,9 +326,13 @@ def repair_mesh_api(file_id):
 
         # Load and repair
         mesh = load_mesh(file_path)
-        repaired_mesh = repair_mesh(mesh, aggressive=aggressive)
+        repair_output = repair_mesh(mesh, aggressive=aggressive)
+        if isinstance(repair_output, tuple):
+            repaired_mesh, repair_summary = repair_output
+        else:
+            repaired_mesh, repair_summary = repair_output, None
 
-        if repaired_mesh:
+        if repaired_mesh is not None:
             # Save repaired mesh
             repaired_id = str(uuid.uuid4())
             repaired_filename = sanitize_filename(f"{repaired_id}_repaired.stl")
@@ -333,13 +349,29 @@ def repair_mesh_api(file_id):
 
             # Re-validate repaired mesh
             validation_result = mesh_validator.validate_mesh(repaired_mesh)
+            validation_payload = validation_result.to_dict()
+            validation_payload['mesh_stats'] = {
+                'vertex_count': int(len(repaired_mesh.vertices)),
+                'face_count': int(len(repaired_mesh.faces)),
+            }
 
-            return jsonify({
+            response_payload = {
                 'success': True,
                 'repaired_id': repaired_id,
                 'download_url': url_for('result_file', filename=repaired_filename, _external=False),
-                'validation': validation_result.to_dict()
-            })
+                'validation': validation_payload,
+            }
+            if repair_summary is not None:
+                response_payload['repair_summary'] = {
+                    'operations_performed': [
+                        op.operation.value for op in repair_summary.operations_performed
+                    ],
+                    'issues_fixed': list(repair_summary.issues_fixed),
+                    'remaining_issues': list(repair_summary.remaining_issues),
+                    'repair_success': bool(repair_summary.repair_success),
+                }
+
+            return jsonify(response_payload)
         else:
             return jsonify({
                 'success': False,
@@ -407,9 +439,11 @@ def slice_mesh_api(file_id):
             'material_grams': slicing_result.total_material_grams,
             'layer_data': [
                 {
-                    'z': layer.z_position,
+                    'z': layer.z_height,
+                    'layer_height': layer.layer_height,
                     'perimeters': len(layer.perimeters),
-                    'infill_lines': len(layer.infill_lines)
+                    'infill_lines': len(layer.infill) + len(layer.solid_infill),
+                    'supports': len(layer.supports),
                 }
                 for layer in slicing_result.layers[:10]  # First 10 layers as preview
             ]
@@ -595,12 +629,15 @@ def generate_3d_from_text_api():
             return jsonify({'error': 'Prompt too long (max 500 characters)'}), 400
 
         # Generate 3D model
+        from ..core.ai_text_to_3d import generate_3d_from_text
         result = generate_3d_from_text(prompt)
 
         if result.success:
             # Save generated model temporarily
-            output_dir = Path(current_app.config.get('UPLOAD_DIR', './uploads'))
-            output_dir.mkdir(exist_ok=True)
+            output_dir = Path(
+                current_app.config.get('UPLOAD_FOLDER', current_app.config.get('UPLOAD_DIR', './uploads'))
+            )
+            output_dir.mkdir(parents=True, exist_ok=True)
 
             model_id = str(uuid.uuid4())
             output_path = output_dir / f"ai_generated_{model_id}.stl"
@@ -649,6 +686,7 @@ def ai_chat_api():
         context = data.get('context', {})
 
         # Get AI response
+        from ..core.ai_text_to_3d import chat_with_ai_assistant
         result = chat_with_ai_assistant(query, context)
 
         response_data = {
@@ -686,9 +724,17 @@ def topology_optimization_api():
 
         # Save uploaded file
         filename = secure_filename(file.filename)
-        file_path = save_uploaded_file(file, filename)
-        if not file_path:
-            return jsonify({'error': 'File upload failed'}), 500
+        upload_dir = Path(
+            current_app.config.get('UPLOAD_FOLDER', current_app.config.get('UPLOAD_DIR', './uploads'))
+        )
+        upload_dir.mkdir(parents=True, exist_ok=True)
+        file_path = upload_dir / sanitize_filename(f"{uuid.uuid4()}_{filename}")
+        max_bytes = _mesh_size_limit_mb() * 1024 * 1024
+        try:
+            save_uploaded_file(file, file_path, max_bytes)
+        except ValueError as exc:
+            _delete_if_exists(file_path)
+            return jsonify({'error': str(exc)}), 400
 
         try:
             # Load mesh
@@ -708,8 +754,10 @@ def topology_optimization_api():
 
             if result.convergence_achieved:
                 # Save optimized mesh
-                output_dir = Path(current_app.config.get('UPLOAD_DIR', './uploads'))
-                output_dir.mkdir(exist_ok=True)
+                output_dir = Path(
+                    current_app.config.get('RESULTS_FOLDER', upload_dir)
+                )
+                output_dir.mkdir(parents=True, exist_ok=True)
 
                 model_id = str(uuid.uuid4())
                 output_path = output_dir / f"optimized_{model_id}.stl"
@@ -720,11 +768,11 @@ def topology_optimization_api():
                     'success': True,
                     'id': model_id,
                     'optimization_result': {
-                        'final_objective': result.final_objective,
-                        'final_volume_fraction': result.final_volume_fraction,
-                        'iterations_used': result.iterations_used,
-                        'convergence_achieved': result.convergence_achieved,
-                        'optimization_time': result.optimization_time
+                        'final_objective': float(result.final_objective),
+                        'final_volume_fraction': float(result.final_volume_fraction),
+                        'iterations_used': int(result.iterations_used),
+                        'convergence_achieved': bool(result.convergence_achieved),
+                        'optimization_time': float(result.optimization_time)
                     },
                     'download_url': url_for('api.download_optimized_model', model_id=model_id, _external=True)
                 }
@@ -764,16 +812,61 @@ def structural_analysis_api():
 
         # Save uploaded file
         filename = secure_filename(file.filename)
-        file_path = save_uploaded_file(file, filename)
-        if not file_path:
-            return jsonify({'error': 'File upload failed'}), 500
+        upload_dir = Path(
+            current_app.config.get('UPLOAD_FOLDER', current_app.config.get('UPLOAD_DIR', './uploads'))
+        )
+        upload_dir.mkdir(parents=True, exist_ok=True)
+        file_path = upload_dir / sanitize_filename(f"{uuid.uuid4()}_{filename}")
+        max_bytes = _mesh_size_limit_mb() * 1024 * 1024
+        try:
+            save_uploaded_file(file, file_path, max_bytes)
+        except ValueError as exc:
+            _delete_if_exists(file_path)
+            return jsonify({'error': str(exc)}), 400
 
         try:
             # Load mesh
             mesh = load_mesh(file_path)
 
+            # Build default bottom-fixed boundary conditions and top compressive load
+            bounds = mesh.bounds
+            center_xy = (bounds[0][:2] + bounds[1][:2]) / 2.0
+            bottom_z = bounds[0][2]
+            top_z = bounds[1][2]
+            # Fix bottom corners/center to prevent rigid-body modes
+            boundaries = [
+                BoundaryCondition(
+                    condition_type="fixed",
+                    location=np.array([bounds[0][0], bounds[0][1], bottom_z]),
+                    constraints=["ux", "uy", "uz"],
+                ),
+                BoundaryCondition(
+                    condition_type="fixed",
+                    location=np.array([bounds[1][0], bounds[0][1], bottom_z]),
+                    constraints=["ux", "uy", "uz"],
+                ),
+                BoundaryCondition(
+                    condition_type="fixed",
+                    location=np.array([bounds[0][0], bounds[1][1], bottom_z]),
+                    constraints=["ux", "uy", "uz"],
+                ),
+                BoundaryCondition(
+                    condition_type="fixed",
+                    location=np.array([bounds[1][0], bounds[1][1], bottom_z]),
+                    constraints=["ux", "uy", "uz"],
+                ),
+            ]
+            loads = [
+                LoadCondition(
+                    load_type="force",
+                    magnitude=force_magnitude,
+                    direction=np.array([0.0, 0.0, -1.0]),
+                    location=np.array([center_xy[0], center_xy[1], top_z]),
+                )
+            ]
+
             # Perform analysis
-            result = analyze_structure(mesh, material_name)
+            result = analyze_structure(mesh, material_name, loads=loads, boundaries=boundaries)
 
             if result.converged:
                 # Get recommendations
@@ -831,8 +924,15 @@ def download_optimized_model(model_id):
         if not FILE_ID_PATTERN.match(model_id):
             return jsonify({'error': 'Invalid model ID'}), 400
 
-        upload_dir = Path(current_app.config.get('UPLOAD_DIR', './uploads'))
-        model_path = upload_dir / f"optimized_{model_id}.stl"
+        results_dir = Path(
+            current_app.config.get('RESULTS_FOLDER', current_app.config.get('UPLOAD_FOLDER', './uploads'))
+        )
+        upload_dir = Path(
+            current_app.config.get('UPLOAD_FOLDER', current_app.config.get('UPLOAD_DIR', './uploads'))
+        )
+        model_path = results_dir / f"optimized_{model_id}.stl"
+        if not model_path.exists():
+            model_path = upload_dir / f"optimized_{model_id}.stl"
 
         if not model_path.exists():
             return jsonify({'error': 'Model not found'}), 404
@@ -856,7 +956,9 @@ def download_generated_model(model_id):
         if not FILE_ID_PATTERN.match(model_id):
             return jsonify({'error': 'Invalid model ID'}), 400
 
-        upload_dir = Path(current_app.config.get('UPLOAD_DIR', './uploads'))
+        upload_dir = Path(
+            current_app.config.get('UPLOAD_FOLDER', current_app.config.get('UPLOAD_DIR', './uploads'))
+        )
         model_path = upload_dir / f"ai_generated_{model_id}.stl"
 
         if not model_path.exists():

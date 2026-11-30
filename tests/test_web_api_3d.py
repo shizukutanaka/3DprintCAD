@@ -1,0 +1,278 @@
+"""End-to-end tests for the 3D Web API, automation, and slicing pipelines."""
+from __future__ import annotations
+
+import io
+from pathlib import Path
+
+import pytest
+import trimesh
+
+from src.core.analysis.ai_defect_detector import detect_defects_with_ai
+from src.core.analysis.mesh_validator import MeshValidationSettings, validate_mesh
+from src.core.automation import BatchProcessor
+from src.core.slicing import GcodeGenerator, GcodeSettings, SliceSettings, SlicingEngine
+from src.web.app import create_app
+
+
+@pytest.fixture
+def valid_cube_mesh() -> trimesh.Trimesh:
+    mesh = trimesh.creation.box(extents=[20.0, 20.0, 10.0])
+    mesh.apply_translation([10.0, 10.0, 5.0])
+    return mesh
+
+
+@pytest.fixture
+def broken_cube_mesh(valid_cube_mesh: trimesh.Trimesh) -> trimesh.Trimesh:
+    broken = valid_cube_mesh.copy()
+    broken.faces = broken.faces[:-1]
+    return broken
+
+
+@pytest.fixture
+def web_client(tmp_path: Path):
+    app = create_app()
+    app.config["TESTING"] = True
+    app.config["WTF_CSRF_ENABLED"] = False
+    upload_dir = tmp_path / "uploads"
+    results_dir = tmp_path / "results"
+    upload_dir.mkdir()
+    results_dir.mkdir()
+    app.config["UPLOAD_FOLDER"] = upload_dir
+    app.config["RESULTS_FOLDER"] = results_dir
+    return app.test_client()
+
+
+def _stl_bytes(mesh: trimesh.Trimesh) -> bytes:
+    return mesh.export(file_type="stl")
+
+
+class TestWebAPI3DWorkflows:
+    """Exercise all 3D processing endpoints against real STL meshes."""
+
+    def test_upload_validate_repair_slice_workflow(self, web_client, valid_cube_mesh):
+        stl_data = _stl_bytes(valid_cube_mesh)
+
+        # 1. Upload with auto-validation
+        resp = web_client.post(
+            "/api/upload",
+            data={"file": (io.BytesIO(stl_data), "cube.stl")},
+            content_type="multipart/form-data",
+            environ_base={"REMOTE_ADDR": "10.1.0.1"},
+        )
+        assert resp.status_code == 200
+        payload = resp.get_json()
+        file_id = payload["file_id"]
+        assert payload["validation"]["is_valid"] is True
+        assert payload["validation"]["mesh_stats"]["vertex_count"] == 8
+        assert payload["validation"]["mesh_stats"]["face_count"] == 12
+        assert payload["recommendations"] is not None
+
+        # 2. Explicit validation with custom settings
+        resp_val = web_client.post(
+            f"/api/validate/{file_id}",
+            json={
+                "min_wall_thickness": 0.8,
+                "min_feature_size": 0.4,
+                "max_overhang_angle": 60,
+            },
+            environ_base={"REMOTE_ADDR": "10.1.0.2"},
+        )
+        assert resp_val.status_code == 200
+        val_data = resp_val.get_json()
+        assert val_data["validation"]["is_valid"] is True
+        assert val_data["validation"]["mesh_stats"]["face_count"] == 12
+
+        # 3. Repair endpoint
+        resp_rep = web_client.post(
+            f"/api/repair/{file_id}",
+            json={"aggressive": False},
+            environ_base={"REMOTE_ADDR": "10.1.0.3"},
+        )
+        assert resp_rep.status_code == 200
+        rep_data = resp_rep.get_json()
+        assert rep_data["success"] is True
+        assert rep_data["validation"]["is_valid"] is True
+        assert "repair_summary" in rep_data
+
+        # 4. Slice endpoint
+        resp_slice = web_client.post(
+            f"/api/slice/{file_id}",
+            json={
+                "layer_height": 0.5,
+                "infill_density": 20,
+                "print_speed": 50,
+            },
+            environ_base={"REMOTE_ADDR": "10.1.0.4"},
+        )
+        assert resp_slice.status_code == 200
+        slice_data = resp_slice.get_json()
+        assert slice_data["total_layers"] > 0
+        assert len(slice_data["layer_data"]) > 0
+        first_layer = slice_data["layer_data"][0]
+        assert first_layer["z"] > 0
+        assert first_layer["perimeters"] > 0
+
+    def test_auto_repair_broken_mesh(self, web_client, broken_cube_mesh):
+        stl_data = _stl_bytes(broken_cube_mesh)
+
+        resp_up = web_client.post(
+            "/api/upload",
+            data={"file": (io.BytesIO(stl_data), "broken.stl")},
+            content_type="multipart/form-data",
+            environ_base={"REMOTE_ADDR": "10.2.0.1"},
+        )
+        assert resp_up.status_code == 200
+        up_data = resp_up.get_json()
+        assert up_data["validation"]["is_valid"] is False
+        assert up_data["auto_repairable"] is True
+
+        resp_ar = web_client.post(
+            f"/api/auto-repair/{up_data['file_id']}",
+            json={},
+            environ_base={"REMOTE_ADDR": "10.2.0.2"},
+        )
+        assert resp_ar.status_code == 200
+        ar_data = resp_ar.get_json()
+        assert ar_data["success"] is True
+        assert ar_data["repaired"] is True
+        assert ar_data["improvement"]["issues_after"] < ar_data["improvement"]["issues_before"]
+        dl_rep = web_client.get(
+            f"/results/{up_data['file_id']}_repaired.stl",
+            environ_base={"REMOTE_ADDR": "10.2.0.3"},
+        )
+        assert dl_rep.status_code == 200
+        assert len(dl_rep.data) > 0
+
+    def test_batch_endpoint(self, web_client, valid_cube_mesh, broken_cube_mesh):
+        resp = web_client.post(
+            "/api/batch",
+            data={
+                "files": [
+                    (io.BytesIO(_stl_bytes(valid_cube_mesh)), "good.stl"),
+                    (io.BytesIO(_stl_bytes(broken_cube_mesh)), "broken.stl"),
+                ]
+            },
+            content_type="multipart/form-data",
+            environ_base={"REMOTE_ADDR": "10.3.0.1"},
+        )
+        assert resp.status_code == 200
+        data = resp.get_json()
+        assert data["processed"] == 2
+        by_name = {item["filename"]: item for item in data["results"]}
+        assert by_name["good.stl"]["success"] is True
+        assert by_name["good.stl"]["is_valid"] is True
+        assert by_name["broken.stl"]["success"] is True
+        assert by_name["broken.stl"]["is_valid"] is False
+
+    def test_topology_optimization_endpoint(self, web_client, valid_cube_mesh):
+        resp = web_client.post(
+            "/api/topology/optimize",
+            data={
+                "file": (io.BytesIO(_stl_bytes(valid_cube_mesh)), "cube.stl"),
+                "volume_fraction": "0.5",
+                "max_iterations": "3",
+            },
+            content_type="multipart/form-data",
+            environ_base={"REMOTE_ADDR": "10.4.0.1"},
+        )
+        assert resp.status_code == 200
+        data = resp.get_json()
+        assert data["success"] is True
+        assert "download_url" in data
+        model_id = data["id"]
+
+        dl = web_client.get(
+            f"/api/download/optimized/{model_id}",
+            environ_base={"REMOTE_ADDR": "10.4.0.2"},
+        )
+        assert dl.status_code == 200
+        assert len(dl.data) > 0
+
+    def test_structural_simulation_endpoint(self, web_client, valid_cube_mesh):
+        resp = web_client.post(
+            "/api/simulation/analyze",
+            data={
+                "file": (io.BytesIO(_stl_bytes(valid_cube_mesh)), "cube.stl"),
+                "material": "steel",
+                "force_magnitude": "1000",
+            },
+            content_type="multipart/form-data",
+            environ_base={"REMOTE_ADDR": "10.4.1.1"},
+        )
+        assert resp.status_code == 200
+        data = resp.get_json()
+        assert data["success"] is True
+        assert data["analysis_result"]["converged"] is True
+        assert data["analysis_result"]["max_displacement"] > 0.0
+        assert data["analysis_result"]["max_stress"] > 0.0
+        assert data["analysis_result"]["max_strain"] > 0.0
+        assert data["material_used"] == "steel"
+
+    def test_ai_generate_and_chat_endpoints(self, web_client):
+        resp_gen = web_client.post(
+            "/api/ai/generate-3d",
+            json={"prompt": "20mm cube"},
+            environ_base={"REMOTE_ADDR": "10.5.0.1"},
+        )
+        assert resp_gen.status_code == 200
+        gen_data = resp_gen.get_json()
+        assert gen_data["success"] is True
+        assert "download_url" in gen_data
+
+        dl = web_client.get(
+            f"/api/download/generated/{gen_data['id']}",
+            environ_base={"REMOTE_ADDR": "10.5.0.2"},
+        )
+        assert dl.status_code == 200
+        assert len(dl.data) > 0
+
+        resp_chat = web_client.post(
+            "/api/ai/chat",
+            json={"query": "what layer height for PLA?"},
+            environ_base={"REMOTE_ADDR": "10.5.0.3"},
+        )
+        assert resp_chat.status_code == 200
+        assert "answer" in resp_chat.get_json()
+
+
+class TestAutomationAndSlicing:
+    """Verify AutoValidator, AutoRepair, BatchProcessor, and Slicing->Gcode pipeline."""
+
+    def test_batch_processor_directory(self, tmp_path: Path, valid_cube_mesh, broken_cube_mesh):
+        in_dir = tmp_path / "in"
+        out_dir = tmp_path / "out"
+        in_dir.mkdir()
+        out_dir.mkdir()
+        valid_cube_mesh.export(str(in_dir / "valid.stl"))
+        broken_cube_mesh.export(str(in_dir / "broken.stl"))
+
+        processor = BatchProcessor(auto_repair=True, auto_validate=True)
+        report = processor.process_directory(in_dir, output_dir=out_dir)
+        assert report["success"] is True
+        assert report["processed"] == 2
+        assert report["valid"] == 1
+        assert report["repaired"] == 1
+
+    def test_slicing_and_gcode_generation(self, valid_cube_mesh):
+        engine = SlicingEngine(SliceSettings(layer_height=0.5, infill_density=20.0))
+        slicing_result = engine.slice_mesh(valid_cube_mesh)
+        assert slicing_result.total_layers > 0
+        assert slicing_result.total_print_time_seconds > 0
+
+        generator = GcodeGenerator(GcodeSettings())
+        gcode_result = generator.generate_gcode(slicing_result.layers)
+        assert gcode_result.success is True
+        assert len(gcode_result.layers) == len(slicing_result.layers)
+
+    def test_ai_defect_detector_no_unfitted_scaler_errors(self, valid_cube_mesh, caplog):
+        with caplog.at_level("ERROR"):
+            defects = detect_defects_with_ai(valid_cube_mesh)
+        assert isinstance(defects, list)
+        assert "StandardScaler instance is not fitted yet" not in caplog.text
+
+    def test_validation_result_to_dict_and_is_valid(self, valid_cube_mesh):
+        result = validate_mesh(valid_cube_mesh, settings=MeshValidationSettings())
+        assert result.is_valid is result.success
+        payload = result.to_dict()
+        assert payload["is_valid"] is result.success
+        assert payload["success"] is result.success

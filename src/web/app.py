@@ -361,7 +361,7 @@ def create_app(config_name='development'):
                 base_directory,
                 safe_filename,
                 as_attachment=False,
-                cache_timeout=300
+                max_age=300
             )
         except (ValueError, OSError) as exc:
             logger.warning("Invalid file access attempt: %s - %s", filename, exc)

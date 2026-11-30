@@ -340,19 +340,28 @@ class SimulationBasedDesigner:
 
         nodes = np.array(nodes)
 
-        # Create tetrahedral elements (simplified)
+        # Create 5-tetrahedron decomposition per voxel cell so every grid node is connected
         elements = []
+        n2 = n_divisions * n_divisions
         for i in range(n_divisions - 1):
             for j in range(n_divisions - 1):
                 for k in range(n_divisions - 1):
-                    # Create 6 tetrahedra per cube (simplified)
-                    base_idx = i * n_divisions**2 + j * n_divisions + k
+                    v000 = i * n2 + j * n_divisions + k
+                    v001 = v000 + 1
+                    v010 = v000 + n_divisions
+                    v011 = v010 + 1
+                    v100 = v000 + n2
+                    v101 = v100 + 1
+                    v110 = v100 + n_divisions
+                    v111 = v110 + 1
 
-                    # Only create a few tetrahedra per cube for simplicity
-                    tetra1 = [base_idx, base_idx + 1, base_idx + n_divisions, base_idx + n_divisions**2]
-                    tetra2 = [base_idx + 1, base_idx + n_divisions + 1, base_idx + n_divisions, base_idx + n_divisions**2 + 1]
-
-                    elements.extend([tetra1, tetra2])
+                    elements.extend([
+                        [v000, v100, v110, v101],
+                        [v000, v110, v010, v011],
+                        [v000, v001, v101, v011],
+                        [v111, v110, v101, v011],
+                        [v000, v110, v101, v011],
+                    ])
 
         return elements, nodes
 
@@ -398,28 +407,56 @@ class SimulationBasedDesigner:
             return np.zeros((12, 12)), np.zeros((12, 12))
 
         # Material matrix (3D isotropic)
-        E = material.youngs_modulus
-        nu = material.poisson_ratio
-        C = (E / ((1 + nu) * (1 - 2 * nu))) * np.array([
-            [1 - nu, nu, nu, 0, 0, 0],
-            [nu, 1 - nu, nu, 0, 0, 0],
-            [nu, nu, 1 - nu, 0, 0, 0],
-            [0, 0, 0, (1 - 2*nu)/2, 0, 0],
-            [0, 0, 0, 0, (1 - 2*nu)/2, 0],
-            [0, 0, 0, 0, 0, (1 - 2*nu)/2]
-        ])
+        C = self._compute_material_matrix(material)
+        B = self._compute_tet4_b_matrix(element_nodes)
+        if B is None:
+            return np.zeros((12, 12)), np.zeros((12, 12))
 
-        # Shape function derivatives (simplified)
-        B = np.zeros((6, 12))  # Strain-displacement matrix
-
-        # Simplified stiffness matrix calculation
-        K_element = volume * B.T @ C @ B
+        K_element = volume * (B.T @ C @ B)
 
         # Mass matrix (lumped)
         density = material.density
         M_element = np.eye(12) * (density * volume / 4.0)  # Lumped mass
 
         return K_element, M_element
+
+    @staticmethod
+    def _compute_material_matrix(material: MaterialProperties) -> np.ndarray:
+        """Return 6x6 isotropic linear-elastic constitutive matrix."""
+        E = material.youngs_modulus
+        nu = material.poisson_ratio
+        return (E / ((1 + nu) * (1 - 2 * nu))) * np.array([
+            [1 - nu, nu, nu, 0, 0, 0],
+            [nu, 1 - nu, nu, 0, 0, 0],
+            [nu, nu, 1 - nu, 0, 0, 0],
+            [0, 0, 0, (1 - 2 * nu) / 2, 0, 0],
+            [0, 0, 0, 0, (1 - 2 * nu) / 2, 0],
+            [0, 0, 0, 0, 0, (1 - 2 * nu) / 2],
+        ])
+
+    @staticmethod
+    def _compute_tet4_b_matrix(element_nodes: np.ndarray) -> Optional[np.ndarray]:
+        """Compute 6x12 linear tetrahedral (TET4) strain-displacement matrix."""
+        coords = np.column_stack([np.ones(4), element_nodes])
+        try:
+            inv_coords = np.linalg.inv(coords)
+        except np.linalg.LinAlgError:
+            return None
+
+        B = np.zeros((6, 12))
+        for a in range(4):
+            bx, by, bz = inv_coords[1, a], inv_coords[2, a], inv_coords[3, a]
+            col = 3 * a
+            B[0, col] = bx
+            B[1, col + 1] = by
+            B[2, col + 2] = bz
+            B[3, col] = by
+            B[3, col + 1] = bx
+            B[4, col + 1] = bz
+            B[4, col + 2] = by
+            B[5, col] = bz
+            B[5, col + 2] = bx
+        return B
 
     def _apply_boundary_conditions(self, K: np.ndarray, M: np.ndarray,
                                  loads: List[LoadCondition],
@@ -466,8 +503,10 @@ class SimulationBasedDesigner:
                         elif constraint == "uz":
                             constrained_dof.add(node_idx * 3 + 2)
 
-        # Remove constrained DOF from system (simplified approach)
+        # Remove constrained DOF from system and record mapping for full displacement expansion
         free_dof = [i for i in range(n_dof) if i not in constrained_dof]
+        self._last_total_dof = n_dof
+        self._last_free_dof = free_dof
 
         K_reduced = K[np.ix_(free_dof, free_dof)]
         M_reduced = M[np.ix_(free_dof, free_dof)]
@@ -482,9 +521,13 @@ class SimulationBasedDesigner:
             # Solve Ku = f
             displacements_reduced = np.linalg.solve(K, load_vector)
 
-            # Expand to full DOF vector
-            displacements = np.zeros(K.shape[0] + (len(load_vector) - len(displacements_reduced)))
-            free_dof = list(range(len(displacements_reduced)))
+            # Expand to full DOF vector using recorded free DOF indices
+            total_dof = getattr(self, "_last_total_dof", len(displacements_reduced))
+            free_dof = getattr(self, "_last_free_dof", list(range(len(displacements_reduced))))
+            if len(free_dof) != len(displacements_reduced) or total_dof < len(displacements_reduced):
+                total_dof = len(displacements_reduced)
+                free_dof = list(range(len(displacements_reduced)))
+            displacements = np.zeros(total_dof)
             displacements[free_dof] = displacements_reduced
 
             return AnalysisResult(
@@ -574,34 +617,54 @@ class SimulationBasedDesigner:
 
     def _calculate_stresses(self, displacements: np.ndarray, elements: List[np.ndarray],
                           nodes: np.ndarray, material: MaterialProperties) -> np.ndarray:
-        """Calculate stresses from displacements."""
+        """Calculate von Mises element stresses from nodal displacements."""
 
         stresses = []
+        C = self._compute_material_matrix(material)
 
         for element in elements:
             if len(element) >= 4:
-                element_nodes = nodes[element[:4]]
-                element_displacements = displacements[element[:4] * 3]  # Expand to 12 DOF
-
-                # Simplified stress calculation
-                strain = np.zeros(6)  # 6 strain components
-                stress = material.youngs_modulus * strain  # Hooke's law (simplified)
-
-                stresses.append(np.max(np.abs(stress)))
+                node_ids = element[:4]
+                B = self._compute_tet4_b_matrix(nodes[node_ids])
+                if B is None:
+                    stresses.append(0.0)
+                    continue
+                dof_indices = [int(n) * 3 + d for n in node_ids for d in range(3)]
+                if max(dof_indices) >= len(displacements):
+                    stresses.append(0.0)
+                    continue
+                u_e = displacements[dof_indices]
+                strain = B @ u_e
+                sigma = C @ strain
+                sx, sy, sz, txy, tyz, tzx = sigma
+                von_mises = float(np.sqrt(0.5 * (
+                    (sx - sy) ** 2 + (sy - sz) ** 2 + (sz - sx) ** 2
+                    + 6.0 * (txy ** 2 + tyz ** 2 + tzx ** 2)
+                )))
+                stresses.append(von_mises)
 
         return np.array(stresses)
 
     def _calculate_strains(self, displacements: np.ndarray, elements: List[np.ndarray],
                          nodes: np.ndarray) -> np.ndarray:
-        """Calculate strains from displacements."""
+        """Calculate element strain magnitudes from nodal displacements."""
 
         strains = []
 
         for element in elements:
             if len(element) >= 4:
-                # Simplified strain calculation
-                strain = np.zeros(6)  # 6 strain components
-                strains.append(np.max(np.abs(strain)))
+                node_ids = element[:4]
+                B = self._compute_tet4_b_matrix(nodes[node_ids])
+                if B is None:
+                    strains.append(0.0)
+                    continue
+                dof_indices = [int(n) * 3 + d for n in node_ids for d in range(3)]
+                if max(dof_indices) >= len(displacements):
+                    strains.append(0.0)
+                    continue
+                u_e = displacements[dof_indices]
+                strain = B @ u_e
+                strains.append(float(np.max(np.abs(strain))))
 
         return np.array(strains)
 

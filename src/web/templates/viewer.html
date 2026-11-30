@@ -638,13 +638,25 @@
             }
         });
 
-        // Load model requested via query string (?url=/... or ?file=<file_id>)
+        // Load model requested via query string (?url=... or ?file=<file_id>)
         const urlParams = new URLSearchParams(window.location.search);
         const directUrl = urlParams.get('url');
         const fileId = urlParams.get('file');
 
-        if (directUrl && directUrl.startsWith('/') && !directUrl.startsWith('//')) {
-            loadSTLFromUrl(directUrl, directUrl.split('/').pop(), null);
+        let safeSameOriginUrl = null;
+        if (directUrl) {
+            try {
+                const parsed = new URL(directUrl, window.location.origin);
+                if (parsed.origin === window.location.origin) {
+                    safeSameOriginUrl = parsed.pathname + parsed.search;
+                }
+            } catch (e) {
+                console.warn('Invalid viewer url parameter:', e);
+            }
+        }
+
+        if (safeSameOriginUrl) {
+            loadSTLFromUrl(safeSameOriginUrl, safeSameOriginUrl.split('/').pop(), null);
         } else if (fileId) {
             loadSTLFromUrl(`/uploads/${encodeURIComponent(fileId)}`, fileId, fileId);
         } else {

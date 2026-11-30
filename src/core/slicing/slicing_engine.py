@@ -312,6 +312,8 @@ class SlicingEngine:
 
         # Adaptive or fixed layers
         if self.settings.adaptive_layers:
+            min_h = max(0.04, float(self.settings.adaptive_layer_height_min))
+            max_h = max(min_h, float(self.settings.adaptive_layer_height_max))
             while current_z < max_z - 1e-4:
                 optimal_height = self._calculate_adaptive_height(current_z)
                 next_z = current_z + optimal_height
@@ -320,8 +322,17 @@ class SlicingEngine:
                     current_z = next_z
                 else:
                     remaining = max_z - current_z
-                    if remaining > 0.01:
+                    if remaining >= min_h:
                         layer_heights.append((max_z, remaining))
+                    elif remaining > 0.01 and layer_heights:
+                        prev_z, prev_h = layer_heights[-1]
+                        combined = prev_h + remaining
+                        if combined <= max_h + 1e-6:
+                            layer_heights[-1] = (max_z, combined)
+                        else:
+                            half = combined / 2.0
+                            layer_heights[-1] = (prev_z - prev_h + half, half)
+                            layer_heights.append((max_z, half))
                     break
         else:
             # Fixed layer height

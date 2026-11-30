@@ -92,6 +92,10 @@ def test_adaptive_layer_height_vertical_cube_vs_curved_sphere():
     heights = [l.layer_height for l in adapt_sphere.layers[1:-1]]
     assert min(heights) <= 0.16, f"Expected fine layers at sphere poles, got min={min(heights):.3f}"
     assert max(heights) >= 0.22, f"Expected thicker layers at sphere equator, got max={max(heights):.3f}"
+    # Every layer (including top cap) must respect the configured adaptive [min, max] bounds
+    all_heights = [l.layer_height for l in adapt_sphere.layers]
+    assert min(all_heights) >= 0.10 - 1e-6, f"Layer height dropped below adaptive min: {min(all_heights):.4f}"
+    assert max(all_heights) <= 0.28 + 1e-6, f"Layer height exceeded adaptive max: {max(all_heights):.4f}"
 
 
 def test_gcode_extrusion_scales_with_variable_layer_height():

@@ -237,9 +237,9 @@
         const colors = new Float32Array(pos.count * 3);
         feaStressNormalized = new Float32Array(pos.count);
 
-        // Scale peak color intensity by actual FEA stress magnitude relative to material yield strength
+        // Scale peak color intensity directly by real physical FEA utilization (max_stress / yield_strength)
         const stressRatio = feaLastYieldPa > 0 ? (feaLastMaxStress / feaLastYieldPa) : 0;
-        const peakIntensity = Math.max(0.15, Math.min(1.0, Math.log10(1 + stressRatio * 2e7) / 2.6));
+        const peakIntensity = Math.max(0.12, Math.min(1.0, Math.pow(Math.max(0, stressRatio), 0.65)));
 
         for (let i = 0; i < pos.count; i++) {
             const x = pos.getX(i);
@@ -286,9 +286,9 @@
         const box = feaMesh.geometry.boundingBox;
         const minZ = box.min.z;
         const spanZ = Math.max(box.max.z - minZ, 1e-3);
-        // Scale 3D deflection proportionally to computed FEA max_displacement (clamped for visual readability)
-        const dispRatio = Math.min(0.45, Math.max(0.0, feaLastMaxDisp * 2.5e5));
-        const maxShift = spanZ * dispRatio * (factor / 50.0);
+        // Scale 3D deflection directly from computed FEA max_displacement (m -> mm) * exaggeration factor
+        const physicalDispMm = Math.max(0.0, feaLastMaxDisp) * 1000.0;
+        const maxShift = Math.min(spanZ * 0.45, physicalDispMm * factor);
 
         for (let i = 0; i < pos.count; i++) {
             const bx = feaBasePositions[i * 3];
@@ -353,7 +353,7 @@
                         feaLastMaxStress = maxStress;
                         feaLastMaxDisp = Number(r.max_displacement) || 0;
                         feaLastYieldPa = yieldPa;
-                        document.getElementById('feaLegendMax').textContent = `${(maxStress / 1e6).toFixed(4)} MPa`;
+                        document.getElementById('feaLegendMax').textContent = `${(maxStress / 1e6).toFixed(2)} MPa`;
 
                         results.innerHTML = `
                             <div class="alert alert-success mb-0">

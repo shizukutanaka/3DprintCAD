@@ -201,19 +201,31 @@ class SimulationBasedDesigner:
                       material: MaterialProperties,
                       loads: List[LoadCondition],
                       boundaries: List[BoundaryCondition],
-                      analysis_type: AnalysisType = AnalysisType.STATIC) -> AnalysisResult:
-        """Perform structural analysis on a design."""
+                      analysis_type: AnalysisType = AnalysisType.STATIC,
+                      length_unit_scale: float = 1e-3) -> AnalysisResult:
+        """Perform structural analysis on a design.
+
+        Mesh coordinates, load locations, and boundary locations are interpreted in
+        millimeters by default (`length_unit_scale=1e-3`) and converted to SI meters
+        before assembling stiffness/mass matrices and computing stress/strain so that
+        outputs are in SI units (meters for displacement, Pascals for stress).
+        """
 
         try:
-            # Discretize mesh for analysis
+            # Discretize mesh for analysis (in mesh coordinates, typically mm)
             elements, nodes = self._create_analysis_mesh(mesh)
 
-            # Assemble system matrices
-            K, M = self._assemble_matrices(elements, nodes, material)
+            # Convert nodal coordinates to SI meters for constitutive & strain math
+            nodes_si = nodes * float(length_unit_scale)
 
-            # Apply boundary conditions
+            # Assemble system matrices in SI units (N/m, kg)
+            K, M = self._assemble_matrices(elements, nodes_si, material)
+
+            # Apply boundary conditions & loads (matching locations in mesh coordinates)
             K_reduced, M_reduced, load_vector = self._apply_boundary_conditions(
-                K, M, loads, boundaries, nodes
+                K, M, loads, boundaries, nodes,
+                elements=elements,
+                length_unit_scale=float(length_unit_scale),
             )
 
             # Solve system
@@ -227,9 +239,9 @@ class SimulationBasedDesigner:
                 # Default to static analysis
                 result = self._solve_static_analysis(K_reduced, load_vector)
 
-            # Calculate derived quantities
-            result.stresses = self._calculate_stresses(result.displacements, elements, nodes, material)
-            result.strains = self._calculate_strains(result.displacements, elements, nodes)
+            # Calculate derived quantities in SI units (Pa, dimensionless strain)
+            result.stresses = self._calculate_stresses(result.displacements, elements, nodes_si, material)
+            result.strains = self._calculate_strains(result.displacements, elements, nodes_si)
             result.safety_factors = self._calculate_safety_factors(result.stresses, material)
 
             return result
@@ -399,13 +411,22 @@ class SimulationBasedDesigner:
                     v110 = v100 + n_divisions
                     v111 = v110 + 1
 
-                    elements.extend([
-                        [v000, v100, v110, v101],
-                        [v000, v110, v010, v011],
-                        [v000, v001, v101, v011],
-                        [v111, v110, v101, v011],
-                        [v000, v110, v101, v011],
-                    ])
+                    if (i + j + k) % 2 == 0:
+                        elements.extend([
+                            [v000, v100, v110, v101],
+                            [v000, v110, v010, v011],
+                            [v000, v001, v101, v011],
+                            [v111, v110, v101, v011],
+                            [v000, v110, v101, v011],
+                        ])
+                    else:
+                        elements.extend([
+                            [v100, v000, v010, v001],
+                            [v100, v010, v110, v111],
+                            [v100, v101, v001, v111],
+                            [v011, v010, v001, v111],
+                            [v100, v010, v001, v111],
+                        ])
 
         return elements, nodes
 
@@ -447,7 +468,7 @@ class SimulationBasedDesigner:
         v1, v2, v3, v4 = element_nodes
         volume = abs(np.dot(v4 - v1, np.cross(v2 - v1, v3 - v1))) / 6.0
 
-        if volume < 1e-12:
+        if volume < 1e-18:
             return np.zeros((12, 12)), np.zeros((12, 12))
 
         # Material matrix (3D isotropic)
@@ -505,7 +526,9 @@ class SimulationBasedDesigner:
     def _apply_boundary_conditions(self, K: np.ndarray, M: np.ndarray,
                                  loads: List[LoadCondition],
                                  boundaries: List[BoundaryCondition],
-                                 nodes: np.ndarray) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+                                 nodes: np.ndarray,
+                                 elements: Optional[List[np.ndarray]] = None,
+                                 length_unit_scale: float = 1e-3) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Apply boundary conditions and loads."""
 
         n_dof = K.shape[0]
@@ -527,6 +550,47 @@ class SimulationBasedDesigner:
                 else:
                     # Apply force in z-direction by default
                     load_vector[node_idx * 3 + 2] += load.magnitude
+            elif load.load_type == "pressure" and load.location is not None:
+                # Consistent FEM surface traction: integrate pressure (Pa) over all
+                # tetrahedral boundary triangles lying on the loaded plane (A_tri / 3 per vertex).
+                direction = (
+                    np.asarray(load.direction, dtype=float)
+                    if load.direction is not None
+                    else np.array([0.0, 0.0, -1.0])
+                )
+                norm = float(np.linalg.norm(direction))
+                if norm > 0:
+                    direction = direction / norm
+                axis = int(np.argmax(np.abs(direction)))
+                loc = np.asarray(load.location, dtype=float)
+                axis_span = float(np.ptp(nodes[:, axis]))
+                tol = max(axis_span * 1e-4, 1e-6)
+                on_plane = set(int(i) for i in np.where(np.abs(nodes[:, axis] - loc[axis]) <= tol)[0])
+                if elements and len(on_plane) >= 3:
+                    nodes_si = nodes * length_unit_scale
+                    seen_faces = set()
+                    for elem in elements:
+                        if len(elem) < 4:
+                            continue
+                        tet = [int(elem[0]), int(elem[1]), int(elem[2]), int(elem[3])]
+                        for face in (
+                            (tet[0], tet[1], tet[2]),
+                            (tet[0], tet[1], tet[3]),
+                            (tet[0], tet[2], tet[3]),
+                            (tet[1], tet[2], tet[3]),
+                        ):
+                            if face[0] in on_plane and face[1] in on_plane and face[2] in on_plane:
+                                key = tuple(sorted(face))
+                                if key in seen_faces:
+                                    continue
+                                seen_faces.add(key)
+                                p0, p1, p2 = nodes_si[face[0]], nodes_si[face[1]], nodes_si[face[2]]
+                                tri_area = 0.5 * float(np.linalg.norm(np.cross(p1 - p0, p2 - p0)))
+                                nodal_force = float(load.magnitude) * tri_area / 3.0
+                                for nid in face:
+                                    for comp_idx, comp in enumerate(direction):
+                                        if comp != 0:
+                                            load_vector[nid * 3 + comp_idx] += nodal_force * comp
 
         # Apply boundary conditions (simplified)
         # In practice, this would modify the system matrices
@@ -1011,7 +1075,8 @@ simulation_designer = SimulationBasedDesigner()
 
 def analyze_structure(mesh: trimesh.Trimesh, material_name: str = "steel",
                     loads: Optional[List[LoadCondition]] = None,
-                    boundaries: Optional[List[BoundaryCondition]] = None) -> AnalysisResult:
+                    boundaries: Optional[List[BoundaryCondition]] = None,
+                    length_unit_scale: float = 1e-3) -> AnalysisResult:
     """Convenience function for structural analysis."""
     key = (material_name or "steel").strip().lower()
     material = simulation_designer.materials.get(key, simulation_designer.materials["steel"])
@@ -1022,7 +1087,9 @@ def analyze_structure(mesh: trimesh.Trimesh, material_name: str = "steel",
     if boundaries is None:
         boundaries = []
 
-    return simulation_designer.analyze_design(mesh, material, loads, boundaries)
+    return simulation_designer.analyze_design(
+        mesh, material, loads, boundaries, length_unit_scale=length_unit_scale
+    )
 
 
 def get_design_recommendations(analysis_result: AnalysisResult,

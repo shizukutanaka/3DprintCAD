@@ -413,6 +413,8 @@ class TestAutomationAndSlicing:
         assert sdata["gcode_commands"] > 50
         assert sdata["gcode_url"] and sdata["gcode_url"].startswith("/results/")
         assert len(sdata["layer_data"]) == sdata["total_layers"]
+        # Centered STL must be placed on the build plate (Z >= 0)
+        assert all(layer["z"] > 0.0 for layer in sdata["layer_data"])
 
         dl = web_client.get(
             sdata["gcode_url"],
@@ -423,3 +425,7 @@ class TestAutomationAndSlicing:
         assert "G21" in gcode_text
         assert "G90" in gcode_text
         assert "G1 " in gcode_text
+        import re
+        z_moves = [float(m) for m in re.findall(r"G[01]\b[^\n;]*\bZ(-?\d+(?:\.\d+)?)", gcode_text)]
+        assert len(z_moves) > 0
+        assert all(z >= 0.0 for z in z_moves), f"Negative Z move found in G-code: {min(z_moves)}"

@@ -221,7 +221,13 @@ class SlicingEngine:
             SlicingResult with all layer data
         """
         start_time = time.time()
-        self.mesh = mesh
+        # Place a copy of the mesh on the build plate (Z >= 0) so layer heights
+        # and absolute G-code (G90) never command negative Z moves.
+        working_mesh = mesh.copy()
+        min_z = float(working_mesh.bounds[0][2])
+        if abs(min_z) > 1e-9:
+            working_mesh.apply_translation([0.0, 0.0, -min_z])
+        self.mesh = working_mesh
         self.layers = []
         warnings = []
 

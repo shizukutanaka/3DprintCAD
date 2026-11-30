@@ -448,11 +448,15 @@
         const processed = document.querySelectorAll('.validation-results[style*="display: block"]').length;
         const valid = document.querySelectorAll('.status-badge.status-success').length;
 
-        document.getElementById('filesProcessed').textContent = processed;
+        const filesProcessedEl = document.getElementById('filesProcessed');
+        if (filesProcessedEl) {
+            filesProcessedEl.textContent = processed;
+        }
 
-        if (processed > 0) {
+        const successRateEl = document.getElementById('successRate');
+        if (processed > 0 && successRateEl) {
             const rate = Math.round((valid / processed) * 100);
-            document.getElementById('successRate').textContent = `${rate}%`;
+            successRateEl.textContent = `${rate}%`;
         }
     }
 
@@ -526,8 +530,12 @@
                 print_speed: 50
             });
             const data = response.data;
-            const mins = data.estimated_print_time ? (data.estimated_print_time / 60).toFixed(1) : '0.0';
-            const grams = data.material_used_grams != null ? Number(data.material_used_grams).toFixed(2) : '0.00';
+            const mins = data.print_time_hours != null
+                ? (Number(data.print_time_hours) * 60).toFixed(1)
+                : (data.estimated_print_time ? (Number(data.estimated_print_time) / 60).toFixed(1) : '0.0');
+            const grams = data.material_grams != null
+                ? Number(data.material_grams).toFixed(2)
+                : (data.material_used_grams != null ? Number(data.material_used_grams).toFixed(2) : '0.00');
             if (output) {
                 output.style.display = 'block';
                 output.innerHTML = `<div class="alert alert-info py-1 px-2 mb-0"><small>Sliced: ${data.total_layers} layers | Est. time: ${mins} min | Material: ${grams} g</small></div>`;

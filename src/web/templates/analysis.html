@@ -147,6 +147,8 @@
     let feaBasePositions = null;
     let feaStressNormalized = null;
     let feaLastMaxStress = 0;
+    let feaLastMaxDisp = 0;
+    let feaLastYieldPa = 50e6;
 
     function jetColor(t) {
         const v = Math.max(0, Math.min(1, t));
@@ -235,14 +237,19 @@
         const colors = new Float32Array(pos.count * 3);
         feaStressNormalized = new Float32Array(pos.count);
 
+        // Scale peak color intensity by actual FEA stress magnitude relative to material yield strength
+        const stressRatio = feaLastYieldPa > 0 ? (feaLastMaxStress / feaLastYieldPa) : 0;
+        const peakIntensity = Math.max(0.15, Math.min(1.0, Math.log10(1 + stressRatio * 2e7) / 2.6));
+
         for (let i = 0; i < pos.count; i++) {
             const x = pos.getX(i);
             const y = pos.getY(i);
             const z = pos.getZ(i);
             const heightRatio = (z - minZ) / spanZ;
             const radial = Math.min(1, Math.hypot(x, y) / (maxDim * 0.55));
-            // Highest bending/reaction stress concentrates near the fixed base (heightRatio ~ 0) & outer fibers
-            const stressNorm = Math.max(0.05, Math.min(1.0, (1.0 - 0.75 * heightRatio) * (0.65 + 0.35 * radial)));
+            // Stress concentrates near fixed base (heightRatio ~ 0) & outer fibers, scaled by FEA peak stress
+            const geomWeight = (1.0 - 0.75 * heightRatio) * (0.65 + 0.35 * radial);
+            const stressNorm = Math.max(0.02, Math.min(1.0, geomWeight * peakIntensity));
             feaStressNormalized[i] = stressNorm;
             const [r, g, b] = jetColor(stressNorm);
             colors[i * 3] = r;
@@ -279,7 +286,9 @@
         const box = feaMesh.geometry.boundingBox;
         const minZ = box.min.z;
         const spanZ = Math.max(box.max.z - minZ, 1e-3);
-        const maxShift = spanZ * 0.004 * factor;
+        // Scale 3D deflection proportionally to computed FEA max_displacement (clamped for visual readability)
+        const dispRatio = Math.min(0.45, Math.max(0.0, feaLastMaxDisp * 2.5e5));
+        const maxShift = spanZ * dispRatio * (factor / 50.0);
 
         for (let i = 0; i < pos.count; i++) {
             const bx = feaBasePositions[i * 3];
@@ -342,7 +351,9 @@
                         const verdict = sf >= 2.0 ? 'PASS' : (sf >= 1.2 ? 'CAUTION' : 'FAIL');
                         const badgeCls = sf >= 2.0 ? 'bg-success' : (sf >= 1.2 ? 'bg-warning text-dark' : 'bg-danger');
                         feaLastMaxStress = maxStress;
-                        document.getElementById('feaLegendMax').textContent = `${(maxStress / 1e6).toFixed(2)} MPa`;
+                        feaLastMaxDisp = Number(r.max_displacement) || 0;
+                        feaLastYieldPa = yieldPa;
+                        document.getElementById('feaLegendMax').textContent = `${(maxStress / 1e6).toFixed(4)} MPa`;
 
                         results.innerHTML = `
                             <div class="alert alert-success mb-0">
@@ -361,7 +372,7 @@
                             const geom = new THREE.STLLoader().parse(ev.target.result);
                             displayFeaGeometry(
                                 geom,
-                                `FEA Stress Heatmap — ${selectedFile.name} (${data.material_used}, ${force} N, SF=${sf > 100 ? '>100' : sf.toFixed(2)}x)`,
+                                `FEA Peak-Scaled Stress Map (schematic cantilever profile) — ${selectedFile.name} (${data.material_used}, ${force} N, SF=${sf > 100 ? '>100' : sf.toFixed(2)}x)`,
                                 true
                             );
                         };

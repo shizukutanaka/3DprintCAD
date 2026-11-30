@@ -328,3 +328,37 @@ class TestAutomationAndSlicing:
         )
         assert resp_up.status_code == 200
         assert resp_up.get_json()["validation"]["is_valid"] is True
+
+    def test_3d_viewer_route_assets_and_upload_lookup(self, web_client, valid_cube_mesh):
+        resp_viewer = web_client.get("/viewer")
+        assert resp_viewer.status_code == 200
+        viewer_html = resp_viewer.get_data(as_text=True)
+        assert "cdn.jsdelivr.net" not in viewer_html
+        assert "/static/js/three/three.min.js" in viewer_html
+        assert "/static/js/three/OrbitControls.js" in viewer_html
+        assert "/static/js/three/STLLoader.js" in viewer_html
+
+        for asset in (
+            "/static/js/three/three.min.js",
+            "/static/js/three/OrbitControls.js",
+            "/static/js/three/STLLoader.js",
+        ):
+            assert web_client.get(asset).status_code == 200
+
+        up = web_client.post(
+            "/api/upload",
+            data={"file": (io.BytesIO(_stl_bytes(valid_cube_mesh)), "viewer_cube.stl")},
+            content_type="multipart/form-data",
+            environ_base={"REMOTE_ADDR": "10.7.0.1"},
+        )
+        assert up.status_code == 200
+        file_id = up.get_json()["file_id"]
+
+        fetched = web_client.get(
+            f"/uploads/{file_id}",
+            environ_base={"REMOTE_ADDR": "10.7.0.2"},
+        )
+        assert fetched.status_code == 200
+        loaded = trimesh.load(io.BytesIO(fetched.data), file_type="stl")
+        assert loaded.is_watertight
+        assert len(loaded.faces) == len(valid_cube_mesh.faces)

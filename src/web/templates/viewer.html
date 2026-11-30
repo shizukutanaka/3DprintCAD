@@ -7,11 +7,17 @@
 {% block extra_css %}
 <style>
     #viewer-container {
-        height: calc(100vh - 220px); /* Adjust based on header/footer height */
+        height: calc(100vh - 220px);
+        min-height: 420px;
         background: #1e293b;
         border-radius: 12px;
         position: relative;
         overflow: hidden;
+    }
+
+    #viewer-container.drag-active {
+        outline: 3px dashed #3b82f6;
+        outline-offset: -6px;
     }
 
     .viewer-controls {
@@ -46,6 +52,7 @@
         width: 100px;
         height: 100px;
         z-index: 1000;
+        pointer-events: none;
     }
 </style>
 {% endblock %}
@@ -53,13 +60,17 @@
 {% block content %}
         <div class="card card-custom mb-4">
             <div class="card-body">
-                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: var(--ds-space-300);">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: var(--ds-space-300); flex-wrap: wrap; gap: 8px;">
                     <h2 style="font-size: 1.125rem; font-weight: 600; margin: 0; color: var(--ds-neutral-100);">3D Model Viewer</h2>
-                    <div style="display: flex; gap: var(--ds-space-100);">
-                        <button class="btn-primary-custom" onclick="loadSampleModel()">
+                    <div style="display: flex; gap: var(--ds-space-100); align-items: center;">
+                        <input type="file" id="viewerFileInput" accept=".stl" style="display: none;">
+                        <button type="button" class="btn-primary-custom" id="openStlBtn">
+                            <i class="bi bi-folder2-open"></i> Open STL
+                        </button>
+                        <button type="button" class="btn-default" id="loadSampleBtn">
                             <i class="bi bi-box"></i> Load Sample
                         </button>
-                        <button class="btn-default" onclick="resetView()">
+                        <button type="button" class="btn-default" id="resetViewBtn">
                             <i class="bi bi-arrow-counterclockwise"></i> Reset View
                         </button>
                     </div>
@@ -70,31 +81,31 @@
                         <h6 style="font-size: 0.875rem; font-weight: 600; margin: 0 0 var(--ds-space-200) 0; color: var(--ds-neutral-100);">Display Options</h6>
                         <div style="margin-bottom: var(--ds-space-100);">
                             <label style="display: flex; align-items: center; cursor: pointer; gap: var(--ds-space-100);">
-                                <input class="form-check-input" type="checkbox" id="wireframeToggle" onchange="toggleWireframe()" style="margin: 0; cursor: pointer;">
+                                <input class="form-check-input" type="checkbox" id="wireframeToggle" style="margin: 0; cursor: pointer;">
                                 <span style="font-size: 0.875rem; color: var(--ds-neutral-100);">Wireframe</span>
                             </label>
                         </div>
                         <div style="margin-bottom: var(--ds-space-100);">
                             <label style="display: flex; align-items: center; cursor: pointer; gap: var(--ds-space-100);">
-                                <input class="form-check-input" type="checkbox" id="normalsToggle" onchange="toggleNormals()" style="margin: 0; cursor: pointer;">
+                                <input class="form-check-input" type="checkbox" id="normalsToggle" style="margin: 0; cursor: pointer;">
                                 <span style="font-size: 0.875rem; color: var(--ds-neutral-100);">Show Normals</span>
                             </label>
                         </div>
                         <div style="margin-bottom: var(--ds-space-100);">
                             <label style="display: flex; align-items: center; cursor: pointer; gap: var(--ds-space-100);">
-                                <input class="form-check-input" type="checkbox" id="gridToggle" checked onchange="toggleGrid()" style="margin: 0; cursor: pointer;">
+                                <input class="form-check-input" type="checkbox" id="gridToggle" checked style="margin: 0; cursor: pointer;">
                                 <span style="font-size: 0.875rem; color: var(--ds-neutral-100);">Show Grid</span>
                             </label>
                         </div>
                         <div style="margin-bottom: var(--ds-space-200);">
                             <label style="display: flex; align-items: center; cursor: pointer; gap: var(--ds-space-100);">
-                                <input class="form-check-input" type="checkbox" id="shadowsToggle" checked onchange="toggleShadows()" style="margin: 0; cursor: pointer;">
+                                <input class="form-check-input" type="checkbox" id="shadowsToggle" checked style="margin: 0; cursor: pointer;">
                                 <span style="font-size: 0.875rem; color: var(--ds-neutral-100);">Shadows</span>
                             </label>
                         </div>
                         <div style="margin-bottom: var(--ds-space-200);">
                             <label for="materialSelect" style="font-size: 0.75rem; font-weight: 600; color: var(--ds-neutral-80); display: block; margin-bottom: var(--ds-space-050);">Material</label>
-                            <select class="form-select form-select-sm" id="materialSelect" onchange="changeMaterial()" style="font-size: 0.875rem; padding: var(--ds-space-100); border: 1px solid var(--ds-neutral-10); border-radius: var(--ds-border-radius); background: var(--ds-surface-overlay);">
+                            <select class="form-select form-select-sm" id="materialSelect" style="font-size: 0.875rem; padding: var(--ds-space-100); border: 1px solid var(--ds-neutral-10); border-radius: var(--ds-border-radius); background: var(--ds-surface-overlay);">
                                 <option value="plastic">Plastic</option>
                                 <option value="metal">Metal</option>
                                 <option value="glass">Glass</option>
@@ -103,13 +114,14 @@
                         </div>
                         <div>
                             <label for="colorPicker" style="font-size: 0.75rem; font-weight: 600; color: var(--ds-neutral-80); display: block; margin-bottom: var(--ds-space-050);">Color</label>
-                            <input type="color" class="form-control form-control-color" id="colorPicker" value="#0052CC" onchange="changeColor()" style="width: 100%; height: 32px; border: 1px solid var(--ds-neutral-10); border-radius: var(--ds-border-radius); cursor: pointer;">
+                            <input type="color" class="form-control form-control-color" id="colorPicker" value="#0052CC" style="width: 100%; height: 32px; border: 1px solid var(--ds-neutral-10); border-radius: var(--ds-border-radius); cursor: pointer;">
                         </div>
                     </div>
 
                     <div class="viewer-info">
                         <h6 style="font-size: 0.875rem; font-weight: 600; margin: 0 0 var(--ds-space-100) 0; color: var(--ds-neutral-100);">Model Info</h6>
                         <div style="font-size: 0.75rem; color: var(--ds-neutral-60);">
+                            <div style="margin-bottom: var(--ds-space-050);">Source: <strong style="color: var(--ds-neutral-100);"><span id="modelName">Sample Cube</span></strong></div>
                             <div style="margin-bottom: var(--ds-space-050);">Vertices: <strong style="color: var(--ds-neutral-100);"><span id="vertexCount">-</span></strong></div>
                             <div style="margin-bottom: var(--ds-space-050);">Faces: <strong style="color: var(--ds-neutral-100);"><span id="faceCount">-</span></strong></div>
                             <div>Size: <strong style="color: var(--ds-neutral-100);"><span id="modelSize">-</span></strong></div>
@@ -125,24 +137,24 @@
             <div class="card-body">
                 <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: var(--ds-space-300);">
                     <h3 style="font-size: 1.125rem; font-weight: 600; margin: 0; color: var(--ds-neutral-100);">Analysis Results</h3>
-                    <span class="status-badge status-success">Ready to Print</span>
+                    <span id="analysisBadge" class="status-badge status-info">Sample Model</span>
                 </div>
                 <div class="row">
                     <div class="col-md-3">
                         <div style="text-align: center; padding: var(--ds-space-300); border: 1px solid var(--ds-bg-neutral-bold); border-radius: var(--ds-border-radius); background: var(--ds-bg-neutral-subtle);">
-                            <i class="bi bi-check-circle" style="font-size: 2rem; color: var(--ds-success);"></i>
+                            <i id="watertightIcon" class="bi bi-check-circle" style="font-size: 2rem; color: var(--ds-success);"></i>
                             <div style="margin-top: var(--ds-space-150);">
                                 <div style="font-weight: 600; color: var(--ds-neutral-100);">Watertight</div>
-                                <small style="color: var(--ds-neutral-60);">No holes detected</small>
+                                <small id="watertightText" style="color: var(--ds-neutral-60);">Open an STL to analyze</small>
                             </div>
                         </div>
                     </div>
                     <div class="col-md-3">
                         <div style="text-align: center; padding: var(--ds-space-300); border: 1px solid var(--ds-bg-neutral-bold); border-radius: var(--ds-border-radius); background: var(--ds-bg-neutral-subtle);">
-                            <i class="bi bi-exclamation-triangle" style="font-size: 2rem; color: var(--ds-warning);"></i>
+                            <i id="issuesIcon" class="bi bi-shield-check" style="font-size: 2rem; color: var(--ds-info);"></i>
                             <div style="margin-top: var(--ds-space-150);">
-                                <div style="font-weight: 600; color: var(--ds-neutral-100);">Overhangs</div>
-                                <small style="color: var(--ds-neutral-60);">3 areas need support</small>
+                                <div style="font-weight: 600; color: var(--ds-neutral-100);">Mesh Issues</div>
+                                <small id="issuesText" style="color: var(--ds-neutral-60);">-</small>
                             </div>
                         </div>
                     </div>
@@ -150,8 +162,8 @@
                         <div style="text-align: center; padding: var(--ds-space-300); border: 1px solid var(--ds-bg-neutral-bold); border-radius: var(--ds-border-radius); background: var(--ds-bg-neutral-subtle);">
                             <i class="bi bi-rulers" style="font-size: 2rem; color: var(--ds-info);"></i>
                             <div style="margin-top: var(--ds-space-150);">
-                                <div style="font-weight: 600; color: var(--ds-neutral-100);">Wall Thickness</div>
-                                <small style="color: var(--ds-neutral-60);">Min: 1.2mm</small>
+                                <div style="font-weight: 600; color: var(--ds-neutral-100);">Volume</div>
+                                <small id="volumeText" style="color: var(--ds-neutral-60);">-</small>
                             </div>
                         </div>
                     </div>
@@ -159,8 +171,8 @@
                         <div style="text-align: center; padding: var(--ds-space-300); border: 1px solid var(--ds-bg-neutral-bold); border-radius: var(--ds-border-radius); background: var(--ds-bg-neutral-subtle);">
                             <i class="bi bi-layers" style="font-size: 2rem; color: var(--ds-brand-primary);"></i>
                             <div style="margin-top: var(--ds-space-150);">
-                                <div style="font-weight: 600; color: var(--ds-neutral-100);">Print Time</div>
-                                <small style="color: var(--ds-neutral-60);">Est. 3h 45min</small>
+                                <div style="font-weight: 600; color: var(--ds-neutral-100);">Print Estimate</div>
+                                <small id="printTimeText" style="color: var(--ds-neutral-60);">-</small>
                             </div>
                         </div>
                     </div>
@@ -170,140 +182,280 @@
 {% endblock %}
 
 {% block extra_js %}
-<!-- Three.js for 3D rendering -->
-<script src="https://cdn.jsdelivr.net/npm/three@0.150.0/build/three.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/three@0.150.0/examples/js/controls/OrbitControls.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/three@0.150.0/examples/js/loaders/STLLoader.js"></script>
+<script src="{{ url_for('static', filename='js/three/three.min.js') }}" nonce="{{ g.csp_nonce if g.csp_nonce else '' }}"></script>
+<script src="{{ url_for('static', filename='js/three/OrbitControls.js') }}" nonce="{{ g.csp_nonce if g.csp_nonce else '' }}"></script>
+<script src="{{ url_for('static', filename='js/three/STLLoader.js') }}" nonce="{{ g.csp_nonce if g.csp_nonce else '' }}"></script>
 
-<script>
+<script nonce="{{ g.csp_nonce if g.csp_nonce else '' }}">
     let scene, camera, renderer, controls;
-    let mesh, wireframe, grid;
-    let container = document.getElementById('viewer-container');
+    let mesh = null;
+    let normalsHelper = null;
+    let grid = null;
+    const container = document.getElementById('viewer-container');
 
-    function init() {
-        // Scene setup
-        scene = new THREE.Scene();
-        scene.background = new THREE.Color(0x1e293b);
+    function createMaterial() {
+        const materialType = document.getElementById('materialSelect').value;
+        const color = new THREE.Color(document.getElementById('colorPicker').value);
+        const isWireframe = document.getElementById('wireframeToggle').checked;
+        let material;
 
-        // Camera setup
-        camera = new THREE.PerspectiveCamera(
-            75,
-            container.clientWidth / container.clientHeight,
-            0.1,
-            1000
-        );
-        camera.position.set(100, 100, 100);
-
-        // Renderer setup
-        renderer = new THREE.WebGLRenderer({ antialias: true });
-        renderer.setSize(container.clientWidth, container.clientHeight);
-        renderer.shadowMap.enabled = true;
-        renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-        container.appendChild(renderer.domElement);
-
-        // Controls
-        controls = new THREE.OrbitControls(camera, renderer.domElement);
-        controls.enableDamping = true;
-        controls.dampingFactor = 0.05;
-
-        // Lights
-        const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
-        scene.add(ambientLight);
-
-        const directionalLight = new THREE.DirectionalLight(0xffffff, 0.8);
-        directionalLight.position.set(50, 50, 50);
-        directionalLight.castShadow = true;
-        directionalLight.shadow.camera.left = -50;
-        directionalLight.shadow.camera.right = 50;
-        directionalLight.shadow.camera.top = 50;
-        directionalLight.shadow.camera.bottom = -50;
-        scene.add(directionalLight);
-
-        // Grid
-        grid = new THREE.GridHelper(200, 20, 0x444444, 0x222222);
-        scene.add(grid);
-
-        // Load initial model or show placeholder
-        loadSampleModel();
-
-        // Start animation loop
-        animate();
-
-        // Handle window resize
-        window.addEventListener('resize', onWindowResize);
+        switch (materialType) {
+            case 'metal':
+                material = new THREE.MeshStandardMaterial({
+                    color,
+                    metalness: 0.8,
+                    roughness: 0.25,
+                    wireframe: isWireframe
+                });
+                break;
+            case 'glass':
+                material = new THREE.MeshPhysicalMaterial({
+                    color,
+                    transparent: true,
+                    opacity: 0.55,
+                    roughness: 0.1,
+                    wireframe: isWireframe
+                });
+                break;
+            case 'matte':
+                material = new THREE.MeshLambertMaterial({
+                    color,
+                    wireframe: isWireframe
+                });
+                break;
+            default:
+                material = new THREE.MeshPhongMaterial({
+                    color,
+                    specular: 0x222222,
+                    shininess: 120,
+                    wireframe: isWireframe
+                });
+        }
+        return material;
     }
 
-    function loadSampleModel() {
-        // Create a sample cube for demonstration
-        const geometry = new THREE.BoxGeometry(30, 30, 30);
-        const material = new THREE.MeshPhongMaterial({
-            color: 0x2563eb,
-            specular: 0x111111,
-            shininess: 200
-        });
-
+    function clearCurrentMesh() {
+        if (normalsHelper) {
+            scene.remove(normalsHelper);
+            normalsHelper.geometry.dispose();
+            normalsHelper.material.dispose();
+            normalsHelper = null;
+        }
         if (mesh) {
             scene.remove(mesh);
+            mesh.geometry.dispose();
+            mesh.material.dispose();
+            mesh = null;
+        }
+    }
+
+    function buildNormalsHelper(targetMesh) {
+        const geom = targetMesh.geometry;
+        const pos = geom.attributes.position;
+        if (!pos) return null;
+
+        const index = geom.index;
+        const triCount = index ? Math.floor(index.count / 3) : Math.floor(pos.count / 3);
+        const step = Math.max(1, Math.floor(triCount / 1500));
+
+        const vA = new THREE.Vector3();
+        const vB = new THREE.Vector3();
+        const vC = new THREE.Vector3();
+        const cb = new THREE.Vector3();
+        const ab = new THREE.Vector3();
+        const center = new THREE.Vector3();
+        const linePositions = [];
+
+        const box = new THREE.Box3().setFromBufferAttribute(pos);
+        const size = box.getSize(new THREE.Vector3());
+        const normalLen = Math.max(size.length() * 0.04, 0.5);
+
+        for (let t = 0; t < triCount; t += step) {
+            const i0 = index ? index.getX(t * 3) : t * 3;
+            const i1 = index ? index.getX(t * 3 + 1) : t * 3 + 1;
+            const i2 = index ? index.getX(t * 3 + 2) : t * 3 + 2;
+            vA.fromBufferAttribute(pos, i0);
+            vB.fromBufferAttribute(pos, i1);
+            vC.fromBufferAttribute(pos, i2);
+
+            center.copy(vA).add(vB).add(vC).multiplyScalar(1 / 3);
+            cb.subVectors(vC, vB);
+            ab.subVectors(vA, vB);
+            cb.cross(ab).normalize();
+
+            linePositions.push(
+                center.x, center.y, center.z,
+                center.x + cb.x * normalLen,
+                center.y + cb.y * normalLen,
+                center.z + cb.z * normalLen
+            );
         }
 
+        const lineGeom = new THREE.BufferGeometry();
+        lineGeom.setAttribute('position', new THREE.Float32BufferAttribute(linePositions, 3));
+        const lineMat = new THREE.LineBasicMaterial({ color: 0x22c55e });
+        const lines = new THREE.LineSegments(lineGeom, lineMat);
+        lines.scale.copy(targetMesh.scale);
+        lines.position.copy(targetMesh.position);
+        return lines;
+    }
+
+    function displayGeometry(geometry, label) {
+        clearCurrentMesh();
+
+        geometry.computeVertexNormals();
+        geometry.computeBoundingBox();
+        const rawSize = geometry.boundingBox.getSize(new THREE.Vector3());
+
+        geometry.center();
+        const material = createMaterial();
         mesh = new THREE.Mesh(geometry, material);
         mesh.castShadow = true;
         mesh.receiveShadow = true;
+
+        const maxDim = Math.max(rawSize.x, rawSize.y, rawSize.z, 1e-3);
+        const scale = 80 / maxDim;
+        mesh.scale.set(scale, scale, scale);
         scene.add(mesh);
 
-        // Update info
-        document.getElementById('vertexCount').textContent = geometry.attributes.position.count;
-        document.getElementById('faceCount').textContent = geometry.index ? geometry.index.count / 3 : 'N/A';
-        document.getElementById('modelSize').textContent = '30 x 30 x 30 mm';
+        if (document.getElementById('normalsToggle').checked) {
+            normalsHelper = buildNormalsHelper(mesh);
+            if (normalsHelper) scene.add(normalsHelper);
+        }
 
-        // Center camera on model
+        const vertCount = geometry.attributes.position ? geometry.attributes.position.count : 0;
+        const faceCount = geometry.index
+            ? Math.floor(geometry.index.count / 3)
+            : Math.floor(vertCount / 3);
+
+        document.getElementById('modelName').textContent = label || 'STL Model';
+        document.getElementById('vertexCount').textContent = vertCount.toLocaleString();
+        document.getElementById('faceCount').textContent = faceCount.toLocaleString();
+        document.getElementById('modelSize').textContent =
+            `${rawSize.x.toFixed(1)} x ${rawSize.y.toFixed(1)} x ${rawSize.z.toFixed(1)} mm`;
+
         resetView();
     }
 
-    function loadSTLFile(fileId) {
+    function updateAnalysisCards(validation, sliceData) {
+        const badge = document.getElementById('analysisBadge');
+        const wtIcon = document.getElementById('watertightIcon');
+        const wtText = document.getElementById('watertightText');
+        const issuesIcon = document.getElementById('issuesIcon');
+        const issuesText = document.getElementById('issuesText');
+        const volumeText = document.getElementById('volumeText');
+        const printTimeText = document.getElementById('printTimeText');
+
+        if (validation) {
+            const isValid = Boolean(validation.is_valid);
+            const issueCount = Array.isArray(validation.issues) ? validation.issues.length : 0;
+            const stats = validation.mesh_stats || {};
+            const isWatertight = stats.is_watertight !== undefined ? Boolean(stats.is_watertight) : isValid;
+
+            badge.className = isValid ? 'status-badge status-success' : 'status-badge status-warning';
+            badge.textContent = isValid ? 'Ready to Print' : `${issueCount} Issue(s)`;
+
+            wtIcon.className = isWatertight ? 'bi bi-check-circle' : 'bi bi-exclamation-triangle';
+            wtIcon.style.color = isWatertight ? 'var(--ds-success)' : 'var(--ds-warning)';
+            wtText.textContent = isWatertight ? 'Watertight mesh' : 'Not watertight';
+
+            issuesIcon.className = issueCount === 0 ? 'bi bi-shield-check' : 'bi bi-exclamation-circle';
+            issuesIcon.style.color = issueCount === 0 ? 'var(--ds-success)' : 'var(--ds-warning)';
+            issuesText.textContent = issueCount === 0 ? '0 issues found' : `${issueCount} issue(s) found`;
+
+            if (stats.volume_mm3 != null) {
+                volumeText.textContent = `${Number(stats.volume_mm3).toFixed(1)} mm³`;
+            } else if (stats.volume != null) {
+                volumeText.textContent = `${Number(stats.volume).toFixed(1)} mm³`;
+            }
+        }
+
+        if (sliceData) {
+            const mins = sliceData.print_time_hours != null
+                ? (Number(sliceData.print_time_hours) * 60).toFixed(1)
+                : null;
+            const layers = sliceData.total_layers != null ? sliceData.total_layers : null;
+            if (mins !== null && layers !== null) {
+                printTimeText.textContent = `${layers} layers · ${mins} min`;
+            } else if (mins !== null) {
+                printTimeText.textContent = `Est. ${mins} min`;
+            }
+        }
+    }
+
+    async function runBackendAnalysisForFileId(fileId) {
+        try {
+            const valResp = await axios.post(`/api/validate/${fileId}`, {});
+            const validation = valResp.data?.validation || null;
+            updateAnalysisCards(validation, null);
+
+            try {
+                const sliceResp = await axios.post(`/api/slice/${fileId}`, { layer_height: 0.2, infill_density: 20 });
+                updateAnalysisCards(validation, sliceResp.data);
+            } catch (sliceErr) {
+                console.warn('Slice estimate skipped:', sliceErr);
+            }
+        } catch (err) {
+            console.warn('Backend analysis failed:', err);
+        }
+    }
+
+    async function loadLocalSTLFile(file) {
+        if (!file) return;
+        const loader = new THREE.STLLoader();
+        const buffer = await file.arrayBuffer();
+        const geometry = loader.parse(buffer);
+        displayGeometry(geometry, file.name);
+
+        document.getElementById('analysisBadge').className = 'status-badge status-info';
+        document.getElementById('analysisBadge').textContent = 'Analyzing...';
+
+        try {
+            const formData = new FormData();
+            formData.append('file', file);
+            const uploadResp = await axios.post('/api/upload', formData);
+            const fileId = uploadResp.data?.file_id;
+            if (fileId) {
+                await runBackendAnalysisForFileId(fileId);
+            }
+        } catch (err) {
+            console.warn('Upload for analysis failed:', err);
+            document.getElementById('analysisBadge').textContent = 'Loaded Locally';
+        }
+    }
+
+    function loadSTLFromUrl(url, label, fileIdForAnalysis) {
         const loader = new THREE.STLLoader();
         loader.load(
-            `/uploads/${fileId}`,
+            url,
             function (geometry) {
-                const material = new THREE.MeshPhongMaterial({
-                    color: 0x2563eb,
-                    specular: 0x111111,
-                    shininess: 200
-                });
-
-                if (mesh) {
-                    scene.remove(mesh);
+                displayGeometry(geometry, label || url.split('/').pop());
+                if (fileIdForAnalysis) {
+                    runBackendAnalysisForFileId(fileIdForAnalysis);
+                } else {
+                    document.getElementById('analysisBadge').className = 'status-badge status-success';
+                    document.getElementById('analysisBadge').textContent = 'Loaded from Server';
                 }
-
-                mesh = new THREE.Mesh(geometry, material);
-                mesh.castShadow = true;
-                mesh.receiveShadow = true;
-
-                // Center and scale model
-                geometry.center();
-                const box = new THREE.Box3().setFromObject(mesh);
-                const size = box.getSize(new THREE.Vector3());
-                const maxDim = Math.max(size.x, size.y, size.z);
-                const scale = 100 / maxDim;
-                mesh.scale.set(scale, scale, scale);
-
-                scene.add(mesh);
-
-                // Update info
-                document.getElementById('vertexCount').textContent = geometry.attributes.position.count;
-                document.getElementById('faceCount').textContent = geometry.index ? geometry.index.count / 3 : 'N/A';
-                document.getElementById('modelSize').textContent =
-                    `${size.x.toFixed(1)} x ${size.y.toFixed(1)} x ${size.z.toFixed(1)} mm`;
-
-                resetView();
             },
-            function (xhr) {
-                console.log((xhr.loaded / xhr.total * 100) + '% loaded');
-            },
+            undefined,
             function (error) {
                 console.error('Error loading STL:', error);
+                document.getElementById('analysisBadge').className = 'status-badge status-danger';
+                document.getElementById('analysisBadge').textContent = 'Load Failed';
+                loadSampleModel();
             }
         );
+    }
+
+    function loadSampleModel() {
+        const geometry = new THREE.BoxGeometry(30, 30, 30);
+        displayGeometry(geometry, 'Sample Cube');
+        document.getElementById('analysisBadge').className = 'status-badge status-info';
+        document.getElementById('analysisBadge').textContent = 'Sample Model';
+        document.getElementById('watertightText').textContent = 'Watertight (sample)';
+        document.getElementById('issuesText').textContent = '0 issues';
+        document.getElementById('volumeText').textContent = '27,000.0 mm³';
+        document.getElementById('printTimeText').textContent = 'Open an STL to slice';
     }
 
     function toggleWireframe() {
@@ -313,55 +465,35 @@
     }
 
     function toggleNormals() {
-        // Implementation for normal visualization
-        console.log('Toggle normals');
+        if (normalsHelper) {
+            scene.remove(normalsHelper);
+            normalsHelper.geometry.dispose();
+            normalsHelper.material.dispose();
+            normalsHelper = null;
+        }
+        if (mesh && document.getElementById('normalsToggle').checked) {
+            normalsHelper = buildNormalsHelper(mesh);
+            if (normalsHelper) scene.add(normalsHelper);
+        }
     }
 
     function toggleGrid() {
-        grid.visible = document.getElementById('gridToggle').checked;
+        if (grid) {
+            grid.visible = document.getElementById('gridToggle').checked;
+        }
     }
 
     function toggleShadows() {
-        renderer.shadowMap.enabled = document.getElementById('shadowsToggle').checked;
+        if (renderer) {
+            renderer.shadowMap.enabled = document.getElementById('shadowsToggle').checked;
+        }
     }
 
     function changeMaterial() {
         if (!mesh) return;
-
-        const materialType = document.getElementById('materialSelect').value;
-        let material;
-
-        switch (materialType) {
-            case 'metal':
-                material = new THREE.MeshStandardMaterial({
-                    color: mesh.material.color,
-                    metalness: 0.8,
-                    roughness: 0.2
-                });
-                break;
-            case 'glass':
-                material = new THREE.MeshPhysicalMaterial({
-                    color: mesh.material.color,
-                    transparent: true,
-                    opacity: 0.5,
-                    roughness: 0.1,
-                    transmission: 0.9
-                });
-                break;
-            case 'matte':
-                material = new THREE.MeshLambertMaterial({
-                    color: mesh.material.color
-                });
-                break;
-            default:
-                material = new THREE.MeshPhongMaterial({
-                    color: mesh.material.color,
-                    specular: 0x111111,
-                    shininess: 200
-                });
-        }
-
-        mesh.material = material;
+        const oldMat = mesh.material;
+        mesh.material = createMaterial();
+        oldMat.dispose();
     }
 
     function changeColor() {
@@ -371,44 +503,27 @@
     }
 
     function resetView() {
-        if (mesh) {
-            const box = new THREE.Box3().setFromObject(mesh);
-            const center = box.getCenter(new THREE.Vector3());
-            const size = box.getSize(new THREE.Vector3());
-            const maxDim = Math.max(size.x, size.y, size.z);
+        if (!mesh) return;
+        const box = new THREE.Box3().setFromObject(mesh);
+        const center = box.getCenter(new THREE.Vector3());
+        const size = box.getSize(new THREE.Vector3());
+        const maxDim = Math.max(size.x, size.y, size.z, 10);
 
-            camera.position.set(maxDim * 2, maxDim * 2, maxDim * 2);
-            camera.lookAt(center);
-            controls.target.copy(center);
-            controls.update();
-        }
-    }
-
-    function animate() {
-        requestAnimationFrame(animate);
+        camera.position.set(center.x + maxDim * 1.6, center.y + maxDim * 1.4, center.z + maxDim * 1.6);
+        camera.lookAt(center);
+        controls.target.copy(center);
         controls.update();
-
-        // Rotate mesh slowly
-        if (mesh && !controls.enabled) {
-            mesh.rotation.y += 0.005;
-        }
-
-        renderer.render(scene, camera);
-        renderAxisHelper();
     }
 
     function renderAxisHelper() {
         const canvas = document.getElementById('axisHelper');
+        if (!canvas) return;
         const ctx = canvas.getContext('2d');
-
         canvas.width = 100;
         canvas.height = 100;
-
         ctx.clearRect(0, 0, 100, 100);
-        ctx.strokeStyle = '#fff';
         ctx.lineWidth = 2;
 
-        // Draw axes
         ctx.beginPath();
         ctx.strokeStyle = '#ef4444';
         ctx.moveTo(50, 50);
@@ -427,7 +542,6 @@
         ctx.lineTo(70, 70);
         ctx.stroke();
 
-        // Labels
         ctx.fillStyle = '#fff';
         ctx.font = '12px Arial';
         ctx.fillText('X', 92, 52);
@@ -435,20 +549,109 @@
         ctx.fillText('Z', 72, 72);
     }
 
+    function animate() {
+        requestAnimationFrame(animate);
+        controls.update();
+        renderer.render(scene, camera);
+    }
+
     function onWindowResize() {
-        camera.aspect = container.clientWidth / container.clientHeight;
+        if (!container || !camera || !renderer) return;
+        const w = Math.max(container.clientWidth, 300);
+        const h = Math.max(container.clientHeight, 300);
+        camera.aspect = w / h;
         camera.updateProjectionMatrix();
-        renderer.setSize(container.clientWidth, container.clientHeight);
+        renderer.setSize(w, h);
     }
 
-    // Check for file parameter in URL
-    const urlParams = new URLSearchParams(window.location.search);
-    const fileId = urlParams.get('file');
-    if (fileId) {
-        loadSTLFile(fileId);
+    function init() {
+        scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x1e293b);
+
+        const w = Math.max(container.clientWidth, 640);
+        const h = Math.max(container.clientHeight, 420);
+
+        camera = new THREE.PerspectiveCamera(60, w / h, 0.1, 2000);
+        camera.position.set(120, 100, 120);
+
+        renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setPixelRatio(window.devicePixelRatio || 1);
+        renderer.setSize(w, h);
+        renderer.shadowMap.enabled = true;
+        renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+        container.appendChild(renderer.domElement);
+
+        controls = new THREE.OrbitControls(camera, renderer.domElement);
+        controls.enableDamping = true;
+        controls.dampingFactor = 0.08;
+
+        scene.add(new THREE.AmbientLight(0xffffff, 0.65));
+
+        const dirLight = new THREE.DirectionalLight(0xffffff, 0.85);
+        dirLight.position.set(80, 120, 80);
+        dirLight.castShadow = true;
+        scene.add(dirLight);
+
+        const fillLight = new THREE.DirectionalLight(0x93c5fd, 0.35);
+        fillLight.position.set(-80, -40, -80);
+        scene.add(fillLight);
+
+        grid = new THREE.GridHelper(200, 20, 0x64748b, 0x334155);
+        scene.add(grid);
+
+        renderAxisHelper();
+        animate();
+        window.addEventListener('resize', onWindowResize);
+
+        // Bind UI controls
+        document.getElementById('openStlBtn').addEventListener('click', () => {
+            document.getElementById('viewerFileInput').click();
+        });
+        document.getElementById('viewerFileInput').addEventListener('change', (e) => {
+            if (e.target.files && e.target.files[0]) {
+                loadLocalSTLFile(e.target.files[0]);
+            }
+        });
+        document.getElementById('loadSampleBtn').addEventListener('click', loadSampleModel);
+        document.getElementById('resetViewBtn').addEventListener('click', resetView);
+        document.getElementById('wireframeToggle').addEventListener('change', toggleWireframe);
+        document.getElementById('normalsToggle').addEventListener('change', toggleNormals);
+        document.getElementById('gridToggle').addEventListener('change', toggleGrid);
+        document.getElementById('shadowsToggle').addEventListener('change', toggleShadows);
+        document.getElementById('materialSelect').addEventListener('change', changeMaterial);
+        document.getElementById('colorPicker').addEventListener('change', changeColor);
+
+        // Drag-and-drop STL directly onto 3D viewport
+        container.addEventListener('dragover', (e) => {
+            e.preventDefault();
+            container.classList.add('drag-active');
+        });
+        container.addEventListener('dragleave', () => {
+            container.classList.remove('drag-active');
+        });
+        container.addEventListener('drop', (e) => {
+            e.preventDefault();
+            container.classList.remove('drag-active');
+            const file = e.dataTransfer?.files?.[0];
+            if (file) {
+                loadLocalSTLFile(file);
+            }
+        });
+
+        // Load model requested via query string (?url=/... or ?file=<file_id>)
+        const urlParams = new URLSearchParams(window.location.search);
+        const directUrl = urlParams.get('url');
+        const fileId = urlParams.get('file');
+
+        if (directUrl && directUrl.startsWith('/') && !directUrl.startsWith('//')) {
+            loadSTLFromUrl(directUrl, directUrl.split('/').pop(), null);
+        } else if (fileId) {
+            loadSTLFromUrl(`/uploads/${encodeURIComponent(fileId)}`, fileId, fileId);
+        } else {
+            loadSampleModel();
+        }
     }
 
-    // Initialize viewer
-    init();
+    document.addEventListener('DOMContentLoaded', init);
 </script>
 {% endblock %}

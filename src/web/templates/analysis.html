@@ -152,7 +152,8 @@
                     if (resp.ok && data.success) {
                         const r = data.optimization_result;
                         const dl = data.download_url
-                            ? `<br><a href="${data.download_url}" class="btn btn-sm btn-outline-primary mt-2" download>Download Optimized STL</a>`
+                            ? `<br><a href="${data.download_url}" class="btn btn-sm btn-outline-primary mt-2 me-2" download>Download Optimized STL</a>` +
+                              `<a href="/viewer?url=${encodeURIComponent(data.download_url)}" class="btn btn-sm btn-outline-secondary mt-2"><i class="bi bi-box"></i> View in 3D</a>`
                             : '';
                         const objVal = Number(r.final_objective);
                         const objText = (objVal !== 0 && Math.abs(objVal) < 0.01)

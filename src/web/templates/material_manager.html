@@ -8,18 +8,17 @@
 <style>
     .material-grid {
         display: grid;
-        grid-template-columns: 1fr 2fr;
+        grid-template-columns: 360px 1fr;
         gap: var(--ds-space-300);
-        height: calc(100vh - 150px); /* Adjust based on header/footer */
+        min-height: 560px;
     }
     .material-list-panel, .material-details-panel {
         display: flex;
         flex-direction: column;
-        height: 100%;
     }
     .material-list {
+        max-height: 520px;
         overflow-y: auto;
-        flex-grow: 1;
     }
 </style>
 {% endblock %}
@@ -27,57 +26,66 @@
 {% block content %}
 <div class="material-grid">
     <div class="material-list-panel">
-        <div class="card card-custom" style="height: 100%; display: flex; flex-direction: column;">
-            <div class="card-header">
-                <h3 class="h6 mb-0">Material Library</h3>
+        <div class="card card-custom h-100 d-flex flex-column">
+            <div class="card-header d-flex justify-content-between align-items-center">
+                <h3 class="h6 mb-0">Material Library (<span id="materialCount">0</span>)</h3>
+                <button class="btn btn-sm btn-primary-custom" id="toggleNewMaterialBtn" type="button">
+                    <i class="bi bi-plus-lg"></i> Add
+                </button>
             </div>
-            <div class="card-body" style="flex-grow: 1; overflow-y: auto; padding: 0;">
+            <div class="card-body p-0 d-flex flex-column">
                 <div class="p-3 border-bottom">
                     <div class="input-group mb-2">
-                        <input type="text" class="form-control" placeholder="Search materials...">
-                        <button class="btn btn-secondary-custom" type="button"><i class="bi bi-search"></i></button>
+                        <input type="text" class="form-control" id="materialSearchInput" placeholder="Search materials...">
+                        <button class="btn btn-secondary-custom" id="materialSearchBtn" type="button"><i class="bi bi-search"></i></button>
                     </div>
-                    <select class="form-select">
-                        <option selected>All Types</option>
-                        <option>PLA</option>
-                        <option>ABS</option>
-                        <option>PETG</option>
-                        <option>TPU</option>
+                    <select class="form-select" id="materialCategoryFilter">
+                        <option value="all" selected>All Categories</option>
+                        <option value="standard">Standard</option>
+                        <option value="engineering">Engineering</option>
+                        <option value="specialty">Specialty</option>
+                        <option value="sustainable">Sustainable</option>
                     </select>
                 </div>
-                <div class="list-group list-group-flush material-list">
-                    <a href="#" class="list-group-item list-group-item-action active" aria-current="true">
-                        <div class="d-flex w-100 justify-content-between">
-                            <h5 class="mb-1">PLA Standard</h5>
-                            <small>210°C</small>
+
+                <form id="newMaterialForm" class="p-3 border-bottom bg-light d-none">
+                    <h6 class="mb-2">New Custom Material</h6>
+                    <div class="mb-2">
+                        <input type="text" class="form-control form-control-sm" id="newMatName" placeholder="Name (e.g. CF-PETG)" required>
+                    </div>
+                    <div class="row g-2 mb-2">
+                        <div class="col-6">
+                            <input type="number" class="form-control form-control-sm" id="newMatNozzle" value="240" placeholder="Nozzle °C">
                         </div>
-                        <p class="mb-1">Generic, White, 1.75mm</p>
-                        <small>¥20/kg</small>
-                    </a>
-                    <a href="#" class="list-group-item list-group-item-action">
-                        <div class="d-flex w-100 justify-content-between">
-                            <h5 class="mb-1">ABS High-Temp</h5>
-                            <small>245°C</small>
+                        <div class="col-6">
+                            <input type="number" class="form-control form-control-sm" id="newMatBed" value="75" placeholder="Bed °C">
                         </div>
-                        <p class="mb-1">ProGrade, Black, 1.75mm</p>
-                        <small>¥35/kg</small>
-                    </a>
-                    <a href="#" class="list-group-item list-group-item-action">
-                        <div class="d-flex w-100 justify-content-between">
-                            <h5 class="mb-1">PETG Clear</h5>
-                            <small>235°C</small>
+                    </div>
+                    <div class="row g-2 mb-2">
+                        <div class="col-6">
+                            <input type="number" step="0.01" class="form-control form-control-sm" id="newMatDensity" value="1.27" placeholder="Density g/cm³">
                         </div>
-                        <p class="mb-1">Generic, Transparent, 1.75mm</p>
-                        <small>¥28/kg</small>
-                    </a>
+                        <div class="col-6">
+                            <input type="number" step="0.5" class="form-control form-control-sm" id="newMatCost" value="42" placeholder="Cost $/kg">
+                        </div>
+                    </div>
+                    <div class="d-flex gap-2">
+                        <button type="submit" class="btn btn-sm btn-primary-custom flex-grow-1">Save Material</button>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" id="cancelNewMaterialBtn">Cancel</button>
+                    </div>
+                </form>
+
+                <div class="list-group list-group-flush material-list" id="materialList">
+                    <div class="p-3 text-muted small">Loading materials...</div>
                 </div>
             </div>
         </div>
     </div>
+
     <div class="material-details-panel">
-        <div class="card card-custom" style="height: 100%;">
+        <div class="card card-custom mb-3">
             <div class="card-header">
-                 <ul class="nav nav-tabs card-header-tabs" id="material-details-tabs" role="tablist">
+                <ul class="nav nav-tabs card-header-tabs" id="material-details-tabs" role="tablist">
                     <li class="nav-item" role="presentation">
                         <button class="nav-link active" id="basic-info-tab" data-bs-toggle="tab" data-bs-target="#basic-info-panel" type="button" role="tab">Basic Info</button>
                     </li>
@@ -92,41 +100,242 @@
             <div class="card-body">
                 <div class="tab-content" id="material-details-content">
                     <div class="tab-pane fade show active" id="basic-info-panel" role="tabpanel">
-                        <h4 class="h5">PLA Standard</h4>
-                        <p class="text-muted">A versatile and easy-to-print material.</p>
+                        <h4 class="h5" id="detailName">Select a material</h4>
+                        <p class="text-muted" id="detailDesc"></p>
                         <hr class="my-3">
-                        <dl class="row">
+                        <dl class="row mb-0">
                             <dt class="col-sm-4">Material Type</dt>
-                            <dd class="col-sm-8">PLA</dd>
-                            <dt class="col-sm-4">Brand</dt>
-                            <dd class="col-sm-8">Generic</dd>
-                            <dt class="col-sm-4">Color</dt>
-                            <dd class="col-sm-8">White</dd>
+                            <dd class="col-sm-8" id="detailType">-</dd>
+                            <dt class="col-sm-4">Category</dt>
+                            <dd class="col-sm-8" id="detailCategory">-</dd>
+                            <dt class="col-sm-4">Manufacturer</dt>
+                            <dd class="col-sm-8" id="detailManufacturer">-</dd>
+                            <dt class="col-sm-4">Cost</dt>
+                            <dd class="col-sm-8" id="detailCost">-</dd>
                         </dl>
                     </div>
                     <div class="tab-pane fade" id="print-settings-panel" role="tabpanel">
                         <h4 class="h5">Recommended Print Settings</h4>
-                        <dl class="row">
+                        <dl class="row mb-0">
                             <dt class="col-sm-4">Nozzle Temperature</dt>
-                            <dd class="col-sm-8">190-220 °C</dd>
+                            <dd class="col-sm-8" id="detailNozzle">-</dd>
                             <dt class="col-sm-4">Bed Temperature</dt>
-                            <dd class="col-sm-8">50-70 °C</dd>
-                             <dt class="col-sm-4">Print Speed</dt>
-                            <dd class="col-sm-8">40-60 mm/s</dd>
+                            <dd class="col-sm-8" id="detailBed">-</dd>
+                            <dt class="col-sm-4">Print Speed</dt>
+                            <dd class="col-sm-8" id="detailSpeed">-</dd>
+                            <dt class="col-sm-4">Layer Height</dt>
+                            <dd class="col-sm-8" id="detailLayerHeight">-</dd>
+                            <dt class="col-sm-4">Fan Speed</dt>
+                            <dd class="col-sm-8" id="detailFan">-</dd>
                         </dl>
                     </div>
                     <div class="tab-pane fade" id="properties-panel" role="tabpanel">
-                         <h4 class="h5">Physical Properties</h4>
-                        <dl class="row">
+                        <h4 class="h5">Physical &amp; Environmental Properties</h4>
+                        <dl class="row mb-0">
                             <dt class="col-sm-4">Density</dt>
-                            <dd class="col-sm-8">1.24 g/cm³</dd>
+                            <dd class="col-sm-8" id="detailDensity">-</dd>
                             <dt class="col-sm-4">Tensile Strength</dt>
-                            <dd class="col-sm-8">65 MPa</dd>
+                            <dd class="col-sm-8" id="detailTensile">-</dd>
+                            <dt class="col-sm-4">Melting Point</dt>
+                            <dd class="col-sm-8" id="detailMelting">-</dd>
+                            <dt class="col-sm-4">Warping Tendency</dt>
+                            <dd class="col-sm-8" id="detailWarping">-</dd>
+                            <dt class="col-sm-4">Biodegradable / Recyclable</dt>
+                            <dd class="col-sm-8" id="detailEco">-</dd>
                         </dl>
                     </div>
                 </div>
             </div>
         </div>
+
+        <div class="card card-custom">
+            <div class="card-header"><h3 class="h6 mb-0">Print Weight &amp; Cost Estimator</h3></div>
+            <div class="card-body">
+                <div class="row g-2 align-items-end mb-3">
+                    <div class="col-md-5">
+                        <label for="estStlFile" class="form-label small mb-1">Optional STL Model</label>
+                        <input type="file" class="form-control form-control-sm" id="estStlFile" accept=".stl">
+                    </div>
+                    <div class="col-md-3">
+                        <label for="estVolume" class="form-label small mb-1">Or Volume (cm³)</label>
+                        <input type="number" step="0.5" min="0.1" class="form-control form-control-sm" id="estVolume" value="25">
+                    </div>
+                    <div class="col-md-2">
+                        <label for="estInfill" class="form-label small mb-1">Infill (%)</label>
+                        <input type="number" min="0" max="100" class="form-control form-control-sm" id="estInfill" value="20">
+                    </div>
+                    <div class="col-md-2 d-grid">
+                        <button type="button" class="btn btn-sm btn-primary-custom" id="estimateCostBtn">Estimate</button>
+                    </div>
+                </div>
+                <div id="costEstimateResult" class="small text-muted">Select a material and click Estimate to calculate filament usage and part cost.</div>
+            </div>
+        </div>
     </div>
 </div>
+{% endblock %}
+
+{% block extra_js %}
+<script nonce="{{ g.csp_nonce if g.csp_nonce else '' }}">
+    let materialsCache = [];
+    let selectedMaterial = null;
+
+    function selectMaterial(mat) {
+        selectedMaterial = mat;
+        document.querySelectorAll('#materialList .list-group-item').forEach((el) => {
+            el.classList.toggle('active', el.dataset.materialId === mat.id);
+        });
+
+        const props = mat.properties || {};
+        const ps = mat.print_settings || {};
+
+        document.getElementById('detailName').textContent = mat.name || mat.id;
+        document.getElementById('detailDesc').textContent = mat.description || '3D printing filament preset.';
+        document.getElementById('detailType').textContent = mat.material_type || '-';
+        document.getElementById('detailCategory').textContent = mat.category || '-';
+        document.getElementById('detailManufacturer').textContent = mat.manufacturer || 'Generic';
+        document.getElementById('detailCost').textContent = mat.cost_per_kg != null ? `$${Number(mat.cost_per_kg).toFixed(2)}/kg` : '-';
+
+        const nozzleText = ps.nozzle_temperature
+            ? `${ps.nozzle_temperature} °C`
+            : (props.print_temperature_min && props.print_temperature_max
+                ? `${props.print_temperature_min}–${props.print_temperature_max} °C`
+                : '-');
+        document.getElementById('detailNozzle').textContent = nozzleText;
+        document.getElementById('detailBed').textContent = ps.bed_temperature != null ? `${ps.bed_temperature} °C` : '-';
+        document.getElementById('detailSpeed').textContent = ps.print_speed != null ? `${ps.print_speed} mm/s` : '-';
+        document.getElementById('detailLayerHeight').textContent = ps.layer_height_recommended != null ? `${ps.layer_height_recommended} mm` : '-';
+        document.getElementById('detailFan').textContent = ps.fan_speed != null ? `${ps.fan_speed}%` : '-';
+
+        document.getElementById('detailDensity').textContent = props.density_g_cm3 != null ? `${props.density_g_cm3} g/cm³` : '-';
+        document.getElementById('detailTensile').textContent = props.tensile_strength_mpa != null ? `${props.tensile_strength_mpa} MPa` : '-';
+        document.getElementById('detailMelting').textContent = props.melting_point != null ? `${props.melting_point} °C` : '-';
+        document.getElementById('detailWarping').textContent = props.warping_tendency || '-';
+        const ecoParts = [];
+        if (props.biodegradable) ecoParts.push('Biodegradable');
+        if (props.recyclable) ecoParts.push('Recyclable');
+        document.getElementById('detailEco').textContent = ecoParts.length ? ecoParts.join(' · ') : 'Standard';
+    }
+
+    function renderMaterialList(materials) {
+        const listEl = document.getElementById('materialList');
+        document.getElementById('materialCount').textContent = String(materials.length);
+        listEl.innerHTML = '';
+
+        if (!materials.length) {
+            listEl.innerHTML = '<div class="p-3 text-muted small">No matching materials found.</div>';
+            return;
+        }
+
+        materials.forEach((mat) => {
+            const ps = mat.print_settings || {};
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'list-group-item list-group-item-action text-start';
+            btn.dataset.materialId = mat.id;
+            const tempLabel = ps.nozzle_temperature ? `${ps.nozzle_temperature}°C` : '-';
+            const costLabel = mat.cost_per_kg != null ? `$${Number(mat.cost_per_kg).toFixed(0)}/kg` : '';
+            btn.innerHTML = `
+                <div class="d-flex w-100 justify-content-between">
+                    <strong class="mb-1">${mat.name}</strong>
+                    <small>${tempLabel}</small>
+                </div>
+                <div class="small text-muted">${mat.manufacturer || 'Generic'} · ${mat.category || 'standard'} ${costLabel ? '· ' + costLabel : ''}</div>
+            `;
+            btn.addEventListener('click', () => selectMaterial(mat));
+            listEl.appendChild(btn);
+        });
+
+        const nextSel = materials.find((m) => selectedMaterial && m.id === selectedMaterial.id) || materials[0];
+        selectMaterial(nextSel);
+    }
+
+    async function loadMaterials() {
+        const q = document.getElementById('materialSearchInput').value.trim();
+        const category = document.getElementById('materialCategoryFilter').value;
+        const resp = await axios.get('/api/materials', { params: { q, category } });
+        materialsCache = resp.data.materials || [];
+        renderMaterialList(materialsCache);
+    }
+
+    async function runCostEstimate() {
+        const out = document.getElementById('costEstimateResult');
+        if (!selectedMaterial) {
+            out.innerHTML = '<div class="alert alert-warning py-1 px-2 mb-0">Select a material first.</div>';
+            return;
+        }
+        out.textContent = 'Calculating...';
+        try {
+            const stlInput = document.getElementById('estStlFile');
+            const infill = document.getElementById('estInfill').value || '20';
+            let resp;
+            if (stlInput.files && stlInput.files[0]) {
+                const fd = new FormData();
+                fd.append('file', stlInput.files[0]);
+                fd.append('material_id', selectedMaterial.id);
+                fd.append('infill_percent', infill);
+                resp = await axios.post('/api/materials/estimate-cost', fd);
+            } else {
+                resp = await axios.post('/api/materials/estimate-cost', {
+                    material_id: selectedMaterial.id,
+                    volume_cm3: parseFloat(document.getElementById('estVolume').value || '25'),
+                    infill_percent: parseFloat(infill)
+                });
+            }
+            const d = resp.data;
+            out.innerHTML = `
+                <div class="alert alert-success py-2 px-3 mb-0">
+                    <strong>${d.material_name}</strong> (${d.input_volume_cm3} cm³ @ ${d.infill_percent}% infill):
+                    <strong>${d.weight_grams} g</strong> · <strong>${d.filament_length_m} m</strong> (1.75 mm) ·
+                    Est. Cost <strong>$${Number(d.estimated_cost_usd).toFixed(2)}</strong>
+                </div>
+            `;
+        } catch (err) {
+            const msg = err?.response?.data?.error || err.message || 'Estimation failed';
+            out.innerHTML = `<div class="alert alert-danger py-1 px-2 mb-0">${msg}</div>`;
+        }
+    }
+
+    document.addEventListener('DOMContentLoaded', () => {
+        loadMaterials().catch((e) => console.error('Failed to load materials:', e));
+
+        document.getElementById('materialSearchInput').addEventListener('input', () => {
+            loadMaterials().catch((e) => console.error(e));
+        });
+        document.getElementById('materialSearchBtn').addEventListener('click', () => {
+            loadMaterials().catch((e) => console.error(e));
+        });
+        document.getElementById('materialCategoryFilter').addEventListener('change', () => {
+            loadMaterials().catch((e) => console.error(e));
+        });
+        document.getElementById('estimateCostBtn').addEventListener('click', runCostEstimate);
+
+        const form = document.getElementById('newMaterialForm');
+        document.getElementById('toggleNewMaterialBtn').addEventListener('click', () => {
+            form.classList.toggle('d-none');
+        });
+        document.getElementById('cancelNewMaterialBtn').addEventListener('click', () => {
+            form.classList.add('d-none');
+        });
+        form.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            try {
+                const payload = {
+                    name: document.getElementById('newMatName').value.trim(),
+                    nozzle_temperature: parseInt(document.getElementById('newMatNozzle').value || '210', 10),
+                    bed_temperature: parseInt(document.getElementById('newMatBed').value || '60', 10),
+                    density_g_cm3: parseFloat(document.getElementById('newMatDensity').value || '1.24'),
+                    cost_per_kg: parseFloat(document.getElementById('newMatCost').value || '25')
+                };
+                const resp = await axios.post('/api/materials', payload);
+                selectedMaterial = resp.data.material;
+                form.reset();
+                form.classList.add('d-none');
+                await loadMaterials();
+            } catch (err) {
+                console.error('Failed to create material:', err);
+            }
+        });
+    });
+</script>
 {% endblock %}

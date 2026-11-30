@@ -8,8 +8,13 @@
 <style>
     .workflow-grid {
         display: grid;
-        grid-template-columns: 1fr 2fr 1fr;
+        grid-template-columns: 280px 1fr 340px;
         gap: var(--ds-space-300);
+    }
+    @media (max-width: 1100px) {
+        .workflow-grid {
+            grid-template-columns: 1fr;
+        }
     }
 </style>
 {% endblock %}
@@ -20,68 +25,264 @@
         <div class="card card-custom mb-4">
             <div class="card-header"><h3 class="h6 mb-0">Quick Stats</h3></div>
             <div class="card-body">
-                <dl class="row">
+                <dl class="row mb-0">
                     <dt class="col-sm-8">Active Workflows</dt>
-                    <dd class="col-sm-4 text-end">0</dd>
+                    <dd class="col-sm-4 text-end" id="wfStatActive">0</dd>
                     <dt class="col-sm-8">Completed Today</dt>
-                    <dd class="col-sm-4 text-end">0</dd>
+                    <dd class="col-sm-4 text-end" id="wfStatCompleted">0</dd>
                     <dt class="col-sm-8">Avg. Time</dt>
-                    <dd class="col-sm-4 text-end">0h</dd>
+                    <dd class="col-sm-4 text-end" id="wfStatAvgTime">0s</dd>
                     <dt class="col-sm-8">Success Rate</dt>
-                    <dd class="col-sm-4 text-end">0%</dd>
+                    <dd class="col-sm-4 text-end" id="wfStatSuccessRate">100%</dd>
                 </dl>
             </div>
         </div>
         <div class="card card-custom mb-4">
             <div class="card-header"><h3 class="h6 mb-0">System Resources</h3></div>
             <div class="card-body">
-                <div class="mb-2">
-                    <div class="d-flex justify-content-between mb-1"><small>CPU Usage</small><small>35%</small></div>
-                    <div class="progress-custom">
-                        <div class="progress-bar" style="width: 35%"></div>
+                <div class="mb-3">
+                    <div class="d-flex justify-content-between mb-1"><small>CPU Usage</small><small id="wfCpuVal">0%</small></div>
+                    <div class="progress" style="height: 8px;">
+                        <div class="progress-bar" id="wfCpuBar" style="width: 0%"></div>
                     </div>
                 </div>
-                <div class="mb-2">
-                    <div class="d-flex justify-content-between mb-1"><small>Memory</small><small>60%</small></div>
-                    <div class="progress-custom">
-                        <div class="progress-bar" style="width: 60%"></div>
+                <div class="mb-0">
+                    <div class="d-flex justify-content-between mb-1"><small>Memory</small><small id="wfMemVal">0%</small></div>
+                    <div class="progress" style="height: 8px;">
+                        <div class="progress-bar bg-info" id="wfMemBar" style="width: 0%"></div>
                     </div>
                 </div>
             </div>
         </div>
     </div>
+
     <div class="main-column">
         <div class="card card-custom mb-4">
             <div class="card-header d-flex justify-content-between align-items-center">
-                <h3 class="h6 mb-0">Active Workflows</h3>
-                <button class="btn btn-primary-custom btn-sm">New Workflow</button>
+                <h3 class="h6 mb-0">3D Preparation Workflows</h3>
+                <button class="btn btn-primary-custom btn-sm" id="newWorkflowBtn" type="button">
+                    <i class="bi bi-plus-lg"></i> New Workflow
+                </button>
             </div>
             <div class="card-body">
-                <div class="text-center p-5" id="empty-workflows">
-                    <i class="bi bi-rocket-takeoff" style="font-size: 3rem; color: var(--ds-neutral-40);"></i>
-                    <h4 class="h5 mt-3">No Active Workflows</h4>
-                    <p class="text-muted">Start a new workflow to begin.</p>
+                <form id="newWorkflowForm" class="p-3 mb-3 border rounded bg-light d-none">
+                    <h6 class="mb-2">Run End-to-End 3D Print Pipeline</h6>
+                    <div class="row g-2 mb-2">
+                        <div class="col-md-6">
+                            <label for="wfFileInput" class="form-label small mb-1">STL Model</label>
+                            <input type="file" class="form-control form-control-sm" id="wfFileInput" accept=".stl" required>
+                        </div>
+                        <div class="col-md-6">
+                            <label for="wfMaterialSelect" class="form-label small mb-1">Material Preset</label>
+                            <select class="form-select form-select-sm" id="wfMaterialSelect">
+                                <option value="pla_standard">PLA Standard</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div class="row g-2 mb-2">
+                        <div class="col-md-4">
+                            <label for="wfLayerHeight" class="form-label small mb-1">Layer Height (mm)</label>
+                            <input type="number" step="0.05" min="0.05" max="1.0" value="0.2" class="form-control form-control-sm" id="wfLayerHeight">
+                        </div>
+                        <div class="col-md-4">
+                            <label for="wfInfill" class="form-label small mb-1">Infill (%)</label>
+                            <input type="number" min="0" max="100" value="20" class="form-control form-control-sm" id="wfInfill">
+                        </div>
+                        <div class="col-md-4 d-flex align-items-end gap-3">
+                            <div class="form-check">
+                                <input class="form-check-input" type="checkbox" id="wfAutoRepair" checked>
+                                <label class="form-check-label small" for="wfAutoRepair">Auto-Repair</label>
+                            </div>
+                        </div>
+                    </div>
+                    <div id="wfRunStatus" class="mb-2"></div>
+                    <div class="d-flex gap-2">
+                        <button type="submit" class="btn btn-sm btn-primary-custom" id="runWorkflowSubmitBtn">
+                            <i class="bi bi-play-fill"></i> Run 3D Pipeline
+                        </button>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" id="cancelWorkflowBtn">Cancel</button>
+                    </div>
+                </form>
+
+                <div class="text-center p-4" id="empty-workflows">
+                    <i class="bi bi-rocket-takeoff" style="font-size: 2.5rem; color: var(--ds-neutral-40);"></i>
+                    <h4 class="h6 mt-2">No Workflows Run Yet</h4>
+                    <p class="text-muted small mb-0">Click New Workflow to inspect, validate, auto-repair, and slice an STL.</p>
                 </div>
-                <div id="active-workflows-grid" style="display: none;">
-                    <!-- Active workflows will be dynamically populated here -->
-                </div>
+                <div class="list-group" id="active-workflows-grid" style="display: none;"></div>
             </div>
         </div>
     </div>
+
     <div class="details-column">
         <div class="card card-custom mb-4">
             <div class="card-header"><h3 class="h6 mb-0">Workflow Details</h3></div>
             <div class="card-body">
-                <div class="text-center p-5" id="no-workflow-selected">
-                    <i class="bi bi-clipboard-data" style="font-size: 3rem; color: var(--ds-neutral-40);"></i>
-                    <h4 class="h5 mt-3">No Workflow Selected</h4>
-                    <p class="text-muted">Select a workflow to see its details.</p>
+                <div class="text-center p-4" id="no-workflow-selected">
+                    <i class="bi bi-clipboard-data" style="font-size: 2.5rem; color: var(--ds-neutral-40);"></i>
+                    <h4 class="h6 mt-2">No Workflow Selected</h4>
+                    <p class="text-muted small mb-0">Select a workflow run to inspect pipeline stages and downloads.</p>
                 </div>
-                <div id="workflow-details-panel" style="display: none;">
-                    <!-- Workflow details will be dynamically populated here -->
-                </div>
+                <div id="workflow-details-panel" style="display: none;"></div>
             </div>
         </div>
     </div>
 </div>
+{% endblock %}
+
+{% block extra_js %}
+<script nonce="{{ g.csp_nonce if g.csp_nonce else '' }}">
+    let workflowsCache = [];
+    let selectedWorkflowId = null;
+
+    function showWorkflowDetails(wf) {
+        selectedWorkflowId = wf.id;
+        document.getElementById('no-workflow-selected').style.display = 'none';
+        const panel = document.getElementById('workflow-details-panel');
+        panel.style.display = 'block';
+
+        const stagesHtml = (wf.stages || []).map((st) => {
+            const badgeClass = st.status === 'completed'
+                ? 'bg-success'
+                : (st.status === 'skipped' ? 'bg-secondary' : 'bg-danger');
+            return `
+                <li class="list-group-item px-0 py-2">
+                    <div class="d-flex justify-content-between align-items-center">
+                        <strong class="small">${st.name}</strong>
+                        <span class="badge ${badgeClass}">${st.status}</span>
+                    </div>
+                    <div class="small text-muted mt-1">${st.summary || ''}</div>
+                </li>
+            `;
+        }).join('');
+
+        const cost = wf.cost_estimate || {};
+        const links = [];
+        if (wf.viewer_url) links.push(`<a class="btn btn-sm btn-outline-primary" href="${wf.viewer_url}">View in 3D</a>`);
+        if (wf.slicer_url) links.push(`<a class="btn btn-sm btn-outline-secondary" href="${wf.slicer_url}">Open in Slicer</a>`);
+        if (wf.gcode_url) links.push(`<a class="btn btn-sm btn-success" href="${wf.gcode_url}" download>Download G-code</a>`);
+        if (wf.repaired_stl_url) links.push(`<a class="btn btn-sm btn-warning" href="${wf.repaired_stl_url}" download>Download Repaired STL</a>`);
+
+        panel.innerHTML = `
+            <div class="mb-2">
+                <h5 class="h6 mb-1">${wf.filename}</h5>
+                <div class="small text-muted">${wf.id} · ${wf.material_name} · ${wf.duration_s}s</div>
+            </div>
+            ${cost.weight_grams != null ? `
+            <div class="alert alert-light border py-2 px-2 small mb-2">
+                Weight: <strong>${cost.weight_grams} g</strong> · Filament: <strong>${cost.filament_length_m} m</strong> · Cost: <strong>$${Number(cost.estimated_cost_usd || 0).toFixed(2)}</strong>
+            </div>` : ''}
+            <ul class="list-group list-group-flush mb-3">${stagesHtml}</ul>
+            <div class="d-grid gap-2">${links.join('')}</div>
+        `;
+    }
+
+    function renderWorkflows(data) {
+        const stats = data.stats || {};
+        const sys = data.system || {};
+        document.getElementById('wfStatActive').textContent = String(stats.active_workflows || 0);
+        document.getElementById('wfStatCompleted').textContent = String(stats.completed_today || 0);
+        document.getElementById('wfStatAvgTime').textContent = `${stats.avg_duration_s || 0}s`;
+        document.getElementById('wfStatSuccessRate').textContent = `${stats.success_rate_pct ?? 100}%`;
+
+        const cpu = Number(sys.cpu_percent || 0);
+        const mem = Number(sys.memory_percent || 0);
+        document.getElementById('wfCpuVal').textContent = `${cpu}%`;
+        document.getElementById('wfCpuBar').style.width = `${Math.min(100, cpu)}%`;
+        document.getElementById('wfMemVal').textContent = `${mem}%`;
+        document.getElementById('wfMemBar').style.width = `${Math.min(100, mem)}%`;
+
+        workflowsCache = data.workflows || [];
+        const emptyEl = document.getElementById('empty-workflows');
+        const listEl = document.getElementById('active-workflows-grid');
+        if (!workflowsCache.length) {
+            emptyEl.style.display = 'block';
+            listEl.style.display = 'none';
+            return;
+        }
+        emptyEl.style.display = 'none';
+        listEl.style.display = 'block';
+        listEl.innerHTML = '';
+
+        workflowsCache.forEach((wf) => {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'list-group-item list-group-item-action text-start';
+            if (wf.id === selectedWorkflowId) btn.classList.add('active');
+            const badge = wf.status === 'completed' ? 'bg-success' : 'bg-danger';
+            const layers = wf.slice?.total_layers ? `${wf.slice.total_layers} layers` : '';
+            btn.innerHTML = `
+                <div class="d-flex justify-content-between align-items-center">
+                    <strong>${wf.filename}</strong>
+                    <span class="badge ${badge}">${wf.status}</span>
+                </div>
+                <div class="small text-muted mt-1">${wf.material_name} ${layers ? '· ' + layers : ''} · ${wf.duration_s}s · ${wf.created_at}</div>
+            `;
+            btn.addEventListener('click', () => {
+                document.querySelectorAll('#active-workflows-grid .list-group-item').forEach((el) => el.classList.remove('active'));
+                btn.classList.add('active');
+                showWorkflowDetails(wf);
+            });
+            listEl.appendChild(btn);
+        });
+
+        const selected = workflowsCache.find((w) => w.id === selectedWorkflowId) || workflowsCache[0];
+        if (selected) showWorkflowDetails(selected);
+    }
+
+    async function loadWorkflows() {
+        const resp = await axios.get('/api/workflows');
+        renderWorkflows(resp.data);
+    }
+
+    async function loadMaterialOptions() {
+        const resp = await axios.get('/api/materials');
+        const mats = resp.data.materials || [];
+        const sel = document.getElementById('wfMaterialSelect');
+        if (!mats.length) return;
+        sel.innerHTML = mats.map((m) => `<option value="${m.id}">${m.name} ($${Number(m.cost_per_kg || 0).toFixed(0)}/kg)</option>`).join('');
+        if (mats.some((m) => m.id === 'pla_standard')) sel.value = 'pla_standard';
+    }
+
+    document.addEventListener('DOMContentLoaded', () => {
+        loadWorkflows().catch((e) => console.error('Failed to load workflows:', e));
+        loadMaterialOptions().catch((e) => console.error('Failed to load material options:', e));
+
+        const form = document.getElementById('newWorkflowForm');
+        document.getElementById('newWorkflowBtn').addEventListener('click', () => {
+            form.classList.toggle('d-none');
+        });
+        document.getElementById('cancelWorkflowBtn').addEventListener('click', () => {
+            form.classList.add('d-none');
+        });
+
+        form.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const statusEl = document.getElementById('wfRunStatus');
+            const fileInput = document.getElementById('wfFileInput');
+            if (!fileInput.files || !fileInput.files[0]) {
+                statusEl.innerHTML = '<div class="alert alert-warning py-1 px-2 mb-0 small">Select an STL file first.</div>';
+                return;
+            }
+            statusEl.innerHTML = '<div class="alert alert-info py-1 px-2 mb-0 small">Running Inspect → Validate → Repair → Slice pipeline...</div>';
+            try {
+                const fd = new FormData();
+                fd.append('file', fileInput.files[0]);
+                fd.append('material_id', document.getElementById('wfMaterialSelect').value);
+                fd.append('layer_height', document.getElementById('wfLayerHeight').value || '0.2');
+                fd.append('infill_density', document.getElementById('wfInfill').value || '20');
+                fd.append('auto_repair', document.getElementById('wfAutoRepair').checked ? 'true' : 'false');
+                fd.append('auto_slice', 'true');
+
+                const resp = await axios.post('/api/workflows/run', fd);
+                selectedWorkflowId = resp.data.workflow.id;
+                statusEl.innerHTML = '<div class="alert alert-success py-1 px-2 mb-0 small">Pipeline complete!</div>';
+                await loadWorkflows();
+            } catch (err) {
+                const msg = err?.response?.data?.error || err.message || 'Pipeline failed';
+                statusEl.innerHTML = `<div class="alert alert-danger py-1 px-2 mb-0 small">${msg}</div>`;
+            }
+        });
+    });
+</script>
 {% endblock %}

@@ -242,6 +242,9 @@ def create_app(config_name='development'):
     from .payments import payments_bp
     app.register_blueprint(payments_bp, url_prefix='/api/payments')
 
+    from .materials_workflow_api import materials_workflow_bp
+    app.register_blueprint(materials_workflow_bp, url_prefix='/api')
+
     # Initialize CDN helpers for templates
     from .cdn_helpers import init_cdn_helpers
     init_cdn_helpers(app)

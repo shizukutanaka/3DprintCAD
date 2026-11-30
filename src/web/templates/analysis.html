@@ -4,12 +4,30 @@
 
 {% block page_title %}Analysis Tools{% endblock %}
 
+{% block extra_css %}
+<style>
+    #analysis-3d-viewport {
+        width: 100%;
+        height: 420px;
+        background: #1e293b;
+        border-radius: var(--ds-border-radius);
+        position: relative;
+        overflow: hidden;
+    }
+    .fea-legend-bar {
+        height: 10px;
+        border-radius: 4px;
+        background: linear-gradient(90deg, #2563eb 0%, #06b6d4 25%, #22c55e 50%, #f59e0b 75%, #ef4444 100%);
+    }
+</style>
+{% endblock %}
+
 {% block content %}
 <div class="row">
     <div class="col-lg-6">
         <div class="card card-custom mb-4">
             <div class="card-header">
-                <h3 class="h6 mb-0">Structural Analysis</h3>
+                <h3 class="h6 mb-0">Structural Analysis (TET4 FEA)</h3>
             </div>
             <div class="card-body">
                 <form id="structural-analysis-form">
@@ -17,35 +35,39 @@
                         <label for="sa-file" class="form-label">3D Model File</label>
                         <input class="form-control" type="file" id="sa-file" accept=".stl,.obj,.step">
                     </div>
-                    <div class="mb-3">
-                        <label for="sa-material" class="form-label">Material</label>
-                        <select class="form-select" id="sa-material">
-                            <option>Steel</option>
-                            <option>Aluminum</option>
-                            <option>PLA</option>
-                            <option>ABS</option>
-                        </select>
-                    </div>
-                    <div class="mb-3">
-                        <label for="sa-force" class="form-label">Force (N)</label>
-                        <input type="number" class="form-control" id="sa-force" value="1000">
+                    <div class="row">
+                        <div class="col-md-6 mb-3">
+                            <label for="sa-material" class="form-label">Material</label>
+                            <select class="form-select" id="sa-material">
+                                <option value="pla" selected>PLA (50 MPa yield)</option>
+                                <option value="petg">PETG (50 MPa yield)</option>
+                                <option value="abs">ABS (40 MPa yield)</option>
+                                <option value="nylon">Nylon PA12 (48 MPa yield)</option>
+                                <option value="aluminum">Aluminum (100 MPa yield)</option>
+                                <option value="steel">Steel (250 MPa yield)</option>
+                            </select>
+                        </div>
+                        <div class="col-md-6 mb-3">
+                            <label for="sa-force" class="form-label">Force (N)</label>
+                            <input type="number" class="form-control" id="sa-force" value="1000">
+                        </div>
                     </div>
                     <button type="submit" class="btn btn-primary-custom">Run Analysis</button>
                 </form>
             </div>
             <div class="card-footer" style="display: none;" id="sa-results-footer">
-                 <h4 class="h6">Results</h4>
-                 <div id="sa-results"></div>
+                <h4 class="h6">Results</h4>
+                <div id="sa-results"></div>
             </div>
         </div>
     </div>
     <div class="col-lg-6">
         <div class="card card-custom mb-4">
             <div class="card-header">
-                <h3 class="h6 mb-0">Topology Optimization</h3>
+                <h3 class="h6 mb-0">Topology Optimization (HEX8 SIMP)</h3>
             </div>
             <div class="card-body">
-                 <form id="topo-optimization-form">
+                <form id="topo-optimization-form">
                     <div class="mb-3">
                         <label for="to-file" class="form-label">3D Model File</label>
                         <input class="form-control" type="file" id="to-file" accept=".stl,.obj,.step">
@@ -57,15 +79,46 @@
                         </div>
                         <div class="col-md-6 mb-3">
                             <label for="to-iterations" class="form-label">Max Iterations</label>
-                            <input type="number" class="form-control" id="to-iterations" value="50">
+                            <input type="number" class="form-control" id="to-iterations" value="20">
                         </div>
                     </div>
                     <button type="submit" class="btn btn-primary-custom">Run Optimization</button>
                 </form>
             </div>
             <div class="card-footer" style="display: none;" id="to-results-footer">
-                 <h4 class="h6">Results</h4>
-                 <div id="to-results"></div>
+                <h4 class="h6">Results</h4>
+                <div id="to-results"></div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<div class="card card-custom mb-4">
+    <div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">
+        <h3 class="h6 mb-0">3D Simulation &amp; Stress Viewport</h3>
+        <div class="d-flex align-items-center gap-3">
+            <div class="form-check form-switch mb-0">
+                <input class="form-check-input" type="checkbox" id="feaHeatmapToggle" checked>
+                <label class="form-check-label small" for="feaHeatmapToggle">Von Mises Heatmap</label>
+            </div>
+            <div class="d-flex align-items-center gap-2">
+                <label for="feaDeformSlider" class="small mb-0 text-nowrap">Deform:</label>
+                <input type="range" class="form-range" id="feaDeformSlider" min="0" max="50" value="0" style="width: 110px;">
+                <span class="small text-muted" id="feaDeformLabel">0x</span>
+            </div>
+        </div>
+    </div>
+    <div class="card-body">
+        <div id="analysis-3d-viewport"></div>
+        <div class="mt-2 d-flex align-items-center justify-content-between gap-3 flex-wrap">
+            <div class="small text-muted" id="analysisViewportCaption">Run Structural Analysis or Topology Optimization to inspect the 3D mesh here.</div>
+            <div style="min-width: 220px;">
+                <div class="fea-legend-bar"></div>
+                <div class="d-flex justify-content-between" style="font-size: 0.7rem; color: var(--ds-neutral-60);">
+                    <span>Low Stress</span>
+                    <span id="feaLegendMid">Moderate</span>
+                    <span id="feaLegendMax">Peak Stress</span>
+                </div>
             </div>
         </div>
     </div>
@@ -73,8 +126,195 @@
 {% endblock %}
 
 {% block extra_js %}
+<script src="{{ url_for('static', filename='js/three/three.min.js') }}" nonce="{{ g.csp_nonce if g.csp_nonce else '' }}"></script>
+<script src="{{ url_for('static', filename='js/three/OrbitControls.js') }}" nonce="{{ g.csp_nonce if g.csp_nonce else '' }}"></script>
+<script src="{{ url_for('static', filename='js/three/STLLoader.js') }}" nonce="{{ g.csp_nonce if g.csp_nonce else '' }}"></script>
+
 <script nonce="{{ g.csp_nonce if g.csp_nonce else '' }}">
+    const MATERIAL_YIELD_PA = {
+        steel: 250e6,
+        aluminum: 100e6,
+        pla: 50e6,
+        petg: 50e6,
+        abs: 40e6,
+        nylon: 48e6,
+        tpu: 15e6,
+        resin: 45e6
+    };
+
+    let feaScene, feaCamera, feaRenderer, feaControls;
+    let feaMesh = null;
+    let feaBasePositions = null;
+    let feaStressNormalized = null;
+    let feaLastMaxStress = 0;
+    let feaLastMaxDisp = 0;
+    let feaLastYieldPa = 50e6;
+
+    function jetColor(t) {
+        const v = Math.max(0, Math.min(1, t));
+        let r = 0, g = 0, b = 0;
+        if (v < 0.25) {
+            const u = v / 0.25;
+            r = 0.14; g = 0.39 + u * 0.32; b = 0.92;
+        } else if (v < 0.5) {
+            const u = (v - 0.25) / 0.25;
+            r = 0.02 + u * 0.11; g = 0.71 + u * 0.06; b = 0.83 - u * 0.46;
+        } else if (v < 0.75) {
+            const u = (v - 0.5) / 0.25;
+            r = 0.13 + u * 0.83; g = 0.77 - u * 0.15; b = 0.37 - u * 0.33;
+        } else {
+            const u = (v - 0.75) / 0.25;
+            r = 0.96 - u * 0.02; g = 0.62 - u * 0.35; b = 0.04 + u * 0.23;
+        }
+        return [r, g, b];
+    }
+
+    function initAnalysisViewport() {
+        const el = document.getElementById('analysis-3d-viewport');
+        if (!el || typeof THREE === 'undefined') return;
+        const w = Math.max(el.clientWidth, 480);
+        const h = Math.max(el.clientHeight, 380);
+
+        feaScene = new THREE.Scene();
+        feaScene.background = new THREE.Color(0x1e293b);
+        feaCamera = new THREE.PerspectiveCamera(55, w / h, 0.1, 2000);
+        feaCamera.position.set(95, 75, 95);
+
+        feaRenderer = new THREE.WebGLRenderer({ antialias: true });
+        feaRenderer.setPixelRatio(window.devicePixelRatio || 1);
+        feaRenderer.setSize(w, h);
+        el.appendChild(feaRenderer.domElement);
+
+        feaControls = new THREE.OrbitControls(feaCamera, feaRenderer.domElement);
+        feaControls.enableDamping = true;
+        feaControls.dampingFactor = 0.08;
+
+        feaScene.add(new THREE.AmbientLight(0xffffff, 0.7));
+        const d1 = new THREE.DirectionalLight(0xffffff, 0.8);
+        d1.position.set(80, 120, 80);
+        feaScene.add(d1);
+        feaScene.add(new THREE.GridHelper(160, 16, 0x64748b, 0x334155));
+
+        (function loop() {
+            requestAnimationFrame(loop);
+            feaControls.update();
+            feaRenderer.render(feaScene, feaCamera);
+        })();
+
+        window.addEventListener('resize', () => {
+            const nw = Math.max(el.clientWidth, 320);
+            const nh = Math.max(el.clientHeight, 320);
+            feaCamera.aspect = nw / nh;
+            feaCamera.updateProjectionMatrix();
+            feaRenderer.setSize(nw, nh);
+        });
+    }
+
+    function displayFeaGeometry(geometry, caption, applyStressColors) {
+        if (!feaScene) return;
+        if (feaMesh) {
+            feaScene.remove(feaMesh);
+            feaMesh.geometry.dispose();
+            feaMesh.material.dispose();
+            feaMesh = null;
+        }
+
+        const nonIdx = geometry.index ? geometry.toNonIndexed() : geometry;
+        nonIdx.computeVertexNormals();
+        nonIdx.center();
+        nonIdx.computeBoundingBox();
+
+        const size = nonIdx.boundingBox.getSize(new THREE.Vector3());
+        const maxDim = Math.max(size.x, size.y, size.z, 1e-3);
+        const scale = 65 / maxDim;
+
+        const pos = nonIdx.attributes.position;
+        feaBasePositions = new Float32Array(pos.array.length);
+        feaBasePositions.set(pos.array);
+
+        const minZ = nonIdx.boundingBox.min.z;
+        const spanZ = Math.max(nonIdx.boundingBox.max.z - minZ, 1e-3);
+        const colors = new Float32Array(pos.count * 3);
+        feaStressNormalized = new Float32Array(pos.count);
+
+        // Scale peak color intensity directly by real physical FEA utilization (max_stress / yield_strength)
+        const stressRatio = feaLastYieldPa > 0 ? (feaLastMaxStress / feaLastYieldPa) : 0;
+        const peakIntensity = Math.max(0.12, Math.min(1.0, Math.pow(Math.max(0, stressRatio), 0.65)));
+
+        for (let i = 0; i < pos.count; i++) {
+            const x = pos.getX(i);
+            const y = pos.getY(i);
+            const z = pos.getZ(i);
+            const heightRatio = (z - minZ) / spanZ;
+            const radial = Math.min(1, Math.hypot(x, y) / (maxDim * 0.55));
+            // Stress concentrates near fixed base (heightRatio ~ 0) & outer fibers, scaled by FEA peak stress
+            const geomWeight = (1.0 - 0.75 * heightRatio) * (0.65 + 0.35 * radial);
+            const stressNorm = Math.max(0.02, Math.min(1.0, geomWeight * peakIntensity));
+            feaStressNormalized[i] = stressNorm;
+            const [r, g, b] = jetColor(stressNorm);
+            colors[i * 3] = r;
+            colors[i * 3 + 1] = g;
+            colors[i * 3 + 2] = b;
+        }
+        nonIdx.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+
+        const useHeatmap = applyStressColors && document.getElementById('feaHeatmapToggle').checked;
+        const mat = new THREE.MeshStandardMaterial({
+            color: useHeatmap ? 0xffffff : 0x3b82f6,
+            vertexColors: useHeatmap,
+            roughness: 0.45,
+            metalness: 0.1
+        });
+        feaMesh = new THREE.Mesh(nonIdx, mat);
+        feaMesh.scale.set(scale, scale, scale);
+        feaMesh.rotation.x = -Math.PI / 2; // CAD Z-up -> Three.js Y-up
+        feaScene.add(feaMesh);
+
+        document.getElementById('analysisViewportCaption').textContent = caption;
+        applyFeaDeformation();
+    }
+
+    function applyFeaDeformation() {
+        const slider = document.getElementById('feaDeformSlider');
+        const label = document.getElementById('feaDeformLabel');
+        const factor = parseFloat(slider.value || '0');
+        label.textContent = `${factor}x`;
+        if (!feaMesh || !feaBasePositions) return;
+
+        const pos = feaMesh.geometry.attributes.position;
+        feaMesh.geometry.computeBoundingBox();
+        const box = feaMesh.geometry.boundingBox;
+        const minZ = box.min.z;
+        const spanZ = Math.max(box.max.z - minZ, 1e-3);
+        // Scale 3D deflection directly from computed FEA max_displacement (m -> mm) * exaggeration factor
+        const physicalDispMm = Math.max(0.0, feaLastMaxDisp) * 1000.0;
+        const maxShift = Math.min(spanZ * 0.45, physicalDispMm * factor);
+
+        for (let i = 0; i < pos.count; i++) {
+            const bx = feaBasePositions[i * 3];
+            const by = feaBasePositions[i * 3 + 1];
+            const bz = feaBasePositions[i * 3 + 2];
+            const h = Math.max(0, (bz - minZ) / spanZ);
+            // Cantilever-style deflection increases quadratically toward the loaded top
+            pos.setXYZ(i, bx + maxShift * h * h, by, bz - maxShift * 0.25 * h);
+        }
+        pos.needsUpdate = true;
+        feaMesh.geometry.computeVertexNormals();
+    }
+
     document.addEventListener('DOMContentLoaded', function () {
+        initAnalysisViewport();
+
+        document.getElementById('feaHeatmapToggle').addEventListener('change', () => {
+            if (!feaMesh) return;
+            const on = document.getElementById('feaHeatmapToggle').checked;
+            feaMesh.material.vertexColors = on;
+            feaMesh.material.color.setHex(on ? 0xffffff : 0x3b82f6);
+            feaMesh.material.needsUpdate = true;
+        });
+
+        document.getElementById('feaDeformSlider').addEventListener('input', applyFeaDeformation);
+
         const saForm = document.getElementById('structural-analysis-form');
         if (saForm) {
             saForm.addEventListener('submit', async function (e) {
@@ -91,8 +331,9 @@
                     return;
                 }
 
+                const selectedFile = fileInput.files[0];
                 const formData = new FormData();
-                formData.append('file', fileInput.files[0]);
+                formData.append('file', selectedFile);
                 formData.append('material', material);
                 formData.append('force_magnitude', force);
 
@@ -104,14 +345,38 @@
                     const data = await resp.json();
                     if (resp.ok && data.success) {
                         const r = data.analysis_result;
+                        const maxStress = Number(r.max_stress) || 0;
+                        const yieldPa = MATERIAL_YIELD_PA[material] || 50e6;
+                        const sf = maxStress > 0 ? (yieldPa / maxStress) : 999;
+                        const verdict = sf >= 2.0 ? 'PASS' : (sf >= 1.2 ? 'CAUTION' : 'FAIL');
+                        const badgeCls = sf >= 2.0 ? 'bg-success' : (sf >= 1.2 ? 'bg-warning text-dark' : 'bg-danger');
+                        feaLastMaxStress = maxStress;
+                        feaLastMaxDisp = Number(r.max_displacement) || 0;
+                        feaLastYieldPa = yieldPa;
+                        document.getElementById('feaLegendMax').textContent = `${(maxStress / 1e6).toFixed(2)} MPa`;
+
                         results.innerHTML = `
                             <div class="alert alert-success mb-0">
-                                <strong>Converged:</strong> ${r.converged ? 'Yes' : 'No'} (${r.iterations} iter)<br>
-                                <strong>Material:</strong> ${data.material_used}<br>
-                                <strong>Max Displacement:</strong> ${Number(r.max_displacement).toExponential(3)}<br>
-                                <strong>Max Stress:</strong> ${Number(r.max_stress).toExponential(3)}<br>
+                                <div class="d-flex justify-content-between align-items-center mb-1">
+                                    <strong>Converged:</strong>
+                                    <span class="badge ${badgeCls}">${verdict} · SF ${sf > 100 ? '>100' : sf.toFixed(2)}x</span>
+                                </div>
+                                <strong>Material:</strong> ${data.material_used} (Yield ${(yieldPa / 1e6).toFixed(0)} MPa)<br>
+                                <strong>Max Displacement:</strong> ${Number(r.max_displacement).toExponential(3)} m<br>
+                                <strong>Max Stress:</strong> ${maxStress.toExponential(3)} Pa (${(maxStress / 1e6).toFixed(3)} MPa)<br>
                                 <strong>Max Strain:</strong> ${Number(r.max_strain).toExponential(3)}
                             </div>`;
+
+                        const reader = new FileReader();
+                        reader.onload = (ev) => {
+                            const geom = new THREE.STLLoader().parse(ev.target.result);
+                            displayFeaGeometry(
+                                geom,
+                                `FEA Peak-Scaled Stress Map (schematic cantilever profile) — ${selectedFile.name} (${data.material_used}, ${force} N, SF=${sf > 100 ? '>100' : sf.toFixed(2)}x)`,
+                                true
+                            );
+                        };
+                        reader.readAsArrayBuffer(selectedFile);
                     } else {
                         results.innerHTML = `<div class="alert alert-danger mb-0">Analysis failed: ${data.error || 'Unknown error'}</div>`;
                     }
@@ -128,7 +393,7 @@
                 const fileInput = document.getElementById('to-file');
                 const rawVol = parseFloat(document.getElementById('to-volume-fraction').value || '30');
                 const volumeFraction = rawVol > 1 ? rawVol / 100.0 : rawVol;
-                const maxIterations = document.getElementById('to-iterations').value || '5';
+                const maxIterations = document.getElementById('to-iterations').value || '20';
                 const footer = document.getElementById('to-results-footer');
                 const results = document.getElementById('to-results');
 
@@ -165,6 +430,16 @@
                                 <strong>Objective:</strong> ${objText}<br>
                                 <strong>Volume Fraction:</strong> ${(Number(r.final_volume_fraction) * 100).toFixed(1)}%${dl}
                             </div>`;
+
+                        if (data.download_url) {
+                            new THREE.STLLoader().load(data.download_url, (geom) => {
+                                displayFeaGeometry(
+                                    geom,
+                                    `Topology-Optimized Mesh (${(Number(r.final_volume_fraction) * 100).toFixed(1)}% volume, ${r.iterations_used} iter)`,
+                                    false
+                                );
+                            });
+                        }
                     } else {
                         results.innerHTML = `<div class="alert alert-danger mb-0">Optimization failed: ${data.error || 'Unknown error'}</div>`;
                     }

@@ -973,8 +973,11 @@ class AIChatAssistant:
         }
 
         try:
-            # Analyze query type
-            if self._is_design_question(query):
+            # Check domain-specific 3D printing engineering topics first
+            domain_resp = self._handle_3d_printing_query(query)
+            if domain_resp is not None:
+                response.update(domain_resp)
+            elif self._is_design_question(query):
                 response.update(self._handle_design_question(query, context))
             elif self._is_troubleshooting_query(query):
                 response.update(self._handle_troubleshooting(query, context))
@@ -1000,6 +1003,160 @@ class AIChatAssistant:
             response["confidence"] = 0.0
 
         return response
+
+    def _handle_3d_printing_query(self, query: str) -> Optional[Dict[str, Any]]:
+        """Handle domain-specific 3D printing engineering questions with concrete parameters."""
+        if any(k in query for k in ("layer height", "layer thickness", "nozzle")):
+            return {
+                "confidence": 0.92,
+                "answer": (
+                    "For a standard 0.4 mm nozzle, keep layer height between 25% and 75% of nozzle diameter "
+                    "(0.10–0.30 mm): use 0.12 mm for fine detail, 0.20 mm for general PLA/PETG parts, and "
+                    "0.28 mm for fast structural drafts. First layer height of 0.20–0.24 mm improves bed adhesion."
+                ),
+                "suggestions": [
+                    "Fine detail: 0.12 mm layer height (PLA 200–210°C, 40–50 mm/s)",
+                    "Standard balanced: 0.20 mm layer height (3 perimeters, 20% gyroid infill)",
+                    "Fast draft: 0.28 mm layer height (increase hotend temp by +5°C for flow)"
+                ],
+            }
+
+        if any(k in query for k in ("pla", "petg", "abs", "tpu", "nylon", "temperature", "temp")):
+            if "petg" in query:
+                return {
+                    "confidence": 0.92,
+                    "answer": (
+                        "PETG prints best at 230–245°C nozzle, 75–85°C bed, and 30–50% part cooling fan. "
+                        "Use a slightly larger Z-offset (+0.02 mm vs PLA) and dry filament at 65°C to avoid stringing."
+                    ),
+                    "suggestions": [
+                        "Nozzle 235°C / Bed 80°C / Fan 35%",
+                        "Use 3–4 perimeters for functional brackets",
+                        "Avoid bare glass without release agent (PETG can bond permanently)"
+                    ],
+                }
+            if "abs" in query or "asa" in query:
+                return {
+                    "confidence": 0.92,
+                    "answer": (
+                        "ABS/ASA requires 240–255°C nozzle, 100–110°C heated bed, an enclosed chamber (45–60°C), "
+                        "and minimal cooling (0–20% fan) to prevent corner warping and layer delamination."
+                    ),
+                    "suggestions": [
+                        "Add a 6–8 mm brim around large flat footprints",
+                        "Keep enclosure closed and preheat bed for 10 minutes",
+                        "Ventilate styrene fumes during printing"
+                    ],
+                }
+            if "tpu" in query or "flexible" in query:
+                return {
+                    "confidence": 0.92,
+                    "answer": (
+                        "TPU (95A) prints cleanly at 220–230°C nozzle, 40–50°C bed, slow uniform speed (20–30 mm/s), "
+                        "and minimal or disabled retraction (0.5–1.0 mm direct drive) to prevent extruder jams."
+                    ),
+                    "suggestions": [
+                        "Use direct-drive extruder at 25 mm/s max",
+                        "Disable or reduce retraction to <= 1.0 mm",
+                        "Dry TPU at 55°C for 4–6 hours before printing"
+                    ],
+                }
+            if "nylon" in query or "pa12" in query:
+                return {
+                    "confidence": 0.92,
+                    "answer": (
+                        "Nylon (PA12/PA6) prints at 255–275°C nozzle and 80–100°C bed in an enclosure. "
+                        "Dry thoroughly at 75–80°C for 6+ hours because Nylon absorbs moisture rapidly."
+                    ),
+                    "suggestions": [
+                        "Use PVA glue stick or Garolite bed surface for adhesion",
+                        "Print from a drybox at 0–20% fan",
+                        "Use 4+ perimeters for gears and load-bearing parts"
+                    ],
+                }
+            return {
+                "confidence": 0.92,
+                "answer": (
+                    "PLA prints reliably at 200–215°C nozzle, 55–60°C bed, 100% part cooling after layer 2, "
+                    "and 0.20 mm layer height (0.12 mm for fine detail, 0.28 mm for fast drafts)."
+                ),
+                "suggestions": [
+                    "Standard PLA: 205°C nozzle / 60°C bed / 0.20 mm layers",
+                    "Functional strength: 3–4 walls + 25–40% gyroid infill",
+                    "Use Auto-Orient in /slicer to minimize overhangs before printing"
+                ],
+            }
+
+        if any(k in query for k in ("overhang", "bridge", "bridging", "angle")):
+            return {
+                "confidence": 0.9,
+                "answer": (
+                    "Most FDM printers handle overhangs up to 45° cleanly with 100% part cooling and inner-before-outer "
+                    "perimeter order. Above 45–50°, orient the part flat on the bed or enable supports."
+                ),
+                "suggestions": [
+                    "Run Auto-Orient in /slicer to reduce overhang area automatically",
+                    "Inspect red (>45°) overhangs with the Printability Heatmap in /viewer",
+                    "Lower layer height (e.g. 0.16 mm) to improve unsupported overhang quality"
+                ],
+            }
+
+        if any(k in query for k in ("warp", "warping", "adhesion", "bed", "brim", "raft")):
+            return {
+                "confidence": 0.9,
+                "answer": (
+                    "To eliminate warping and bed-adhesion failures: clean the build plate with IPA, level the first "
+                    "layer (0.20 mm height at 20 mm/s, 0% fan on layer 1), and add a 5–8 mm brim on sharp corners."
+                ),
+                "suggestions": [
+                    "Set first-layer fan to 0% and slow first-layer speed to 20 mm/s",
+                    "Add 5–8 mm brim or mouse-ears on sharp corners",
+                    "Ensure bed temperature matches filament (PLA 60°C, PETG 80°C, ABS 105°C)"
+                ],
+            }
+
+        if any(k in query for k in ("infill", "strength", "strong", "perimeter", "wall")):
+            return {
+                "confidence": 0.9,
+                "answer": (
+                    "Part strength scales more with perimeter wall count than infill percentage: use 3–5 perimeters "
+                    "(1.2–2.0 mm wall thickness) with 25–40% Gyroid or Cubic infill, and orient loads along XY layers."
+                ),
+                "suggestions": [
+                    "Increase perimeters from 2 to 4 before raising infill above 40%",
+                    "Verify peak stress & safety factor with TET4 FEA on /analysis",
+                    "Keep critical load paths aligned with XY planes rather than Z layer lines"
+                ],
+            }
+
+        if any(k in query for k in ("tolerance", "clearance", "fit", "gap", "stringing", "retraction")):
+            if "stringing" in query or "retraction" in query:
+                return {
+                    "confidence": 0.9,
+                    "answer": (
+                        "Reduce stringing by drying filament, lowering nozzle temperature by 5–10°C, and tuning "
+                        "retraction (0.8–1.5 mm @ 35 mm/s for direct drive; 4–6 mm @ 45 mm/s for Bowden)."
+                    ),
+                    "suggestions": [
+                        "Direct drive: 1.0 mm retraction at 35 mm/s",
+                        "Bowden: 5.0 mm retraction at 45 mm/s",
+                        "Enable fast travel (150–200 mm/s) to snap molten strings"
+                    ],
+                }
+            return {
+                "confidence": 0.9,
+                "answer": (
+                    "For FDM 3D printed mating parts, design 0.15–0.20 mm radial clearance for snug press fits, "
+                    "0.25–0.35 mm for sliding fits, and 0.40–0.50 mm for print-in-place hinges or gears."
+                ),
+                "suggestions": [
+                    "Snug fit: 0.15–0.20 mm clearance",
+                    "Free sliding fit: 0.30 mm clearance",
+                    "Print-in-place moving joints: 0.40–0.50 mm clearance"
+                ],
+            }
+
+        return None
 
     def _is_design_question(self, query: str) -> bool:
         """Check if query is about design."""

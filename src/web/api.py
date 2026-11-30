@@ -1383,3 +1383,129 @@ def hollow_mesh_endpoint(file_id):
     except Exception as e:
         logger.exception("Mesh hollowing error")
         return jsonify({"error": f"Hollowing failed: {e}"}), 500
+
+
+@api_bp.route("/nest/<file_id>", methods=["POST"])
+def nest_plate_endpoint(file_id):
+    """Auto-nest multiple copies (or multiple file_ids) collision-free onto a 3D print build plate."""
+    try:
+        file_path = _resolve_uploaded_file(file_id)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except FileNotFoundError:
+        return jsonify({"error": "File not found"}), 404
+
+    upload_folder = Path(current_app.config["UPLOAD_FOLDER"])
+    results_folder = Path(current_app.config.get("RESULTS_FOLDER", upload_folder))
+    results_folder.mkdir(parents=True, exist_ok=True)
+
+    try:
+        from ..core.analysis.plate_nesting import nest_meshes_on_plate
+
+        data = request.get_json(silent=True) or {}
+        copies = max(1, min(32, int(data.get("copies", 4))))
+        bed_x = max(50.0, min(1000.0, float(data.get("bed_x_mm", 220.0))))
+        bed_y = max(50.0, min(1000.0, float(data.get("bed_y_mm", 220.0))))
+        spacing = max(0.5, min(50.0, float(data.get("spacing_mm", 4.0))))
+
+        extra_ids = data.get("file_ids")
+        meshes_to_pack = []
+        labels = []
+        if isinstance(extra_ids, list) and len(extra_ids) > 0:
+            for idx, fid in enumerate(extra_ids[:32]):
+                p = _resolve_uploaded_file(str(fid))
+                meshes_to_pack.append(load_mesh(p))
+                labels.append(f"Part {idx + 1}")
+        else:
+            base_mesh = load_mesh(file_path)
+            for idx in range(copies):
+                meshes_to_pack.append(base_mesh.copy())
+                labels.append(f"Copy {idx + 1}")
+
+        combined, summary = nest_meshes_on_plate(
+            meshes_to_pack,
+            labels=labels,
+            bed_x_mm=bed_x,
+            bed_y_mm=bed_y,
+            spacing_mm=spacing,
+        )
+
+        new_file_id = str(uuid.uuid4())
+        out_filename = f"{new_file_id}_nested_plate.stl"
+        combined.export(str(results_folder / out_filename))
+        combined.export(str(upload_folder / out_filename))
+
+        return (
+            jsonify(
+                {
+                    "success": True,
+                    "file_id": new_file_id,
+                    "stl_url": f"/results/{out_filename}",
+                    "viewer_url": f"/viewer?file={new_file_id}",
+                    "slicer_url": f"/slicer?file={new_file_id}",
+                    "nesting": summary.to_dict(),
+                }
+            ),
+            200,
+        )
+    except Exception as e:
+        logger.exception("Plate nesting error")
+        return jsonify({"error": f"Plate nesting failed: {e}"}), 500
+
+
+@api_bp.route("/split/<file_id>", methods=["POST"])
+def split_mesh_endpoint(file_id):
+    """Split a 3D mesh along an axis-aligned plane into two watertight, bed-seated halves."""
+    try:
+        file_path = _resolve_uploaded_file(file_id)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except FileNotFoundError:
+        return jsonify({"error": "File not found"}), 404
+
+    upload_folder = Path(current_app.config["UPLOAD_FOLDER"])
+    results_folder = Path(current_app.config.get("RESULTS_FOLDER", upload_folder))
+    results_folder.mkdir(parents=True, exist_ok=True)
+
+    try:
+        from ..core.analysis.plate_nesting import split_mesh_by_plane
+
+        data = request.get_json(silent=True) or {}
+        axis = str(data.get("axis", "z")).strip().lower()
+        ratio = float(data.get("ratio", 0.5))
+
+        mesh = load_mesh(file_path)
+        part_a, part_b, summary = split_mesh_by_plane(mesh, axis=axis, ratio=ratio)
+
+        id_a = str(uuid.uuid4())
+        id_b = str(uuid.uuid4())
+        file_a = f"{id_a}_part_a.stl"
+        file_b = f"{id_b}_part_b.stl"
+
+        part_a.export(str(results_folder / file_a))
+        part_a.export(str(upload_folder / file_a))
+        part_b.export(str(results_folder / file_b))
+        part_b.export(str(upload_folder / file_b))
+
+        return (
+            jsonify(
+                {
+                    "success": True,
+                    "split": summary.to_dict(),
+                    "part_a": {
+                        "file_id": id_a,
+                        "stl_url": f"/results/{file_a}",
+                        "viewer_url": f"/viewer?file={id_a}",
+                    },
+                    "part_b": {
+                        "file_id": id_b,
+                        "stl_url": f"/results/{file_b}",
+                        "viewer_url": f"/viewer?file={id_b}",
+                    },
+                }
+            ),
+            200,
+        )
+    except Exception as e:
+        logger.exception("Mesh split error")
+        return jsonify({"error": f"Mesh split failed: {e}"}), 500

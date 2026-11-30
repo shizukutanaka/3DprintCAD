@@ -91,6 +91,50 @@ class MaterialProperties:
                 thermal_expansion=7e-5,
                 thermal_conductivity=0.25,
                 specific_heat=1500.0
+            ),
+            "petg": cls(
+                name="PETG",
+                density=1270,
+                youngs_modulus=2.1e9,
+                poisson_ratio=0.38,
+                yield_strength=50e6,
+                ultimate_strength=53e6,
+                thermal_expansion=6.8e-5,
+                thermal_conductivity=0.20,
+                specific_heat=1200.0
+            ),
+            "nylon": cls(
+                name="Nylon (PA12)",
+                density=1010,
+                youngs_modulus=1.7e9,
+                poisson_ratio=0.40,
+                yield_strength=48e6,
+                ultimate_strength=70e6,
+                thermal_expansion=8.5e-5,
+                thermal_conductivity=0.24,
+                specific_heat=1700.0
+            ),
+            "tpu": cls(
+                name="TPU (95A)",
+                density=1210,
+                youngs_modulus=0.06e9,
+                poisson_ratio=0.45,
+                yield_strength=15e6,
+                ultimate_strength=35e6,
+                thermal_expansion=1.5e-4,
+                thermal_conductivity=0.19,
+                specific_heat=1500.0
+            ),
+            "resin": cls(
+                name="Standard Resin",
+                density=1150,
+                youngs_modulus=2.4e9,
+                poisson_ratio=0.36,
+                yield_strength=45e6,
+                ultimate_strength=60e6,
+                thermal_expansion=6e-5,
+                thermal_conductivity=0.20,
+                specific_heat=1400.0
             )
         }
 
@@ -969,7 +1013,8 @@ def analyze_structure(mesh: trimesh.Trimesh, material_name: str = "steel",
                     loads: Optional[List[LoadCondition]] = None,
                     boundaries: Optional[List[BoundaryCondition]] = None) -> AnalysisResult:
     """Convenience function for structural analysis."""
-    material = simulation_designer.materials.get(material_name, simulation_designer.materials["steel"])
+    key = (material_name or "steel").strip().lower()
+    material = simulation_designer.materials.get(key, simulation_designer.materials["steel"])
 
     if loads is None:
         loads = []

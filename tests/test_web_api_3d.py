@@ -192,6 +192,8 @@ class TestWebAPI3DWorkflows:
         assert dl.status_code == 200
         assert len(dl.data) > 0
         opt_mesh = trimesh.load(io.BytesIO(dl.data), file_type="stl")
+        assert opt_mesh.is_watertight
+        assert opt_mesh.is_volume
         assert len(opt_mesh.faces) > len(valid_cube_mesh.faces)
         assert 0.35 * valid_cube_mesh.volume <= abs(opt_mesh.volume) <= 0.65 * valid_cube_mesh.volume
 

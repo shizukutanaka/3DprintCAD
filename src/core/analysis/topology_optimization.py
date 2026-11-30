@@ -419,6 +419,97 @@ class TopologyOptimizer:
             grid = 0.5 * (grid + grid[:, :, ::-1])
         return grid.ravel()
 
+    @staticmethod
+    def _resolve_non_manifold_voxels(
+        occ_3d: np.ndarray,
+        density_3d: np.ndarray,
+    ) -> np.ndarray:
+        """Eliminate 2x2 diagonal edge pinches and 2x2x2 vertex pinches so the
+        extracted voxel surface is guaranteed 2-manifold and watertight."""
+        occ = occ_3d.copy()
+        nx, ny, nz = occ.shape
+
+        for _ in range(nx + ny + nz):
+            changed = False
+
+            # Fix 2x2 diagonal edge checkerboards along Z, Y, and X axes
+            for i in range(nx - 1):
+                for j in range(ny - 1):
+                    for k in range(nz):
+                        a, b = occ[i, j, k], occ[i + 1, j, k]
+                        c, d = occ[i, j + 1, k], occ[i + 1, j + 1, k]
+                        if a and d and not b and not c:
+                            if density_3d[i + 1, j, k] >= density_3d[i, j + 1, k]:
+                                occ[i + 1, j, k] = True
+                            else:
+                                occ[i, j + 1, k] = True
+                            changed = True
+                        elif b and c and not a and not d:
+                            if density_3d[i, j, k] >= density_3d[i + 1, j + 1, k]:
+                                occ[i, j, k] = True
+                            else:
+                                occ[i + 1, j + 1, k] = True
+                            changed = True
+
+            for i in range(nx - 1):
+                for j in range(ny):
+                    for k in range(nz - 1):
+                        a, b = occ[i, j, k], occ[i + 1, j, k]
+                        c, d = occ[i, j, k + 1], occ[i + 1, j, k + 1]
+                        if a and d and not b and not c:
+                            if density_3d[i + 1, j, k] >= density_3d[i, j, k + 1]:
+                                occ[i + 1, j, k] = True
+                            else:
+                                occ[i, j, k + 1] = True
+                            changed = True
+                        elif b and c and not a and not d:
+                            if density_3d[i, j, k] >= density_3d[i + 1, j, k + 1]:
+                                occ[i, j, k] = True
+                            else:
+                                occ[i + 1, j, k + 1] = True
+                            changed = True
+
+            for i in range(nx):
+                for j in range(ny - 1):
+                    for k in range(nz - 1):
+                        a, b = occ[i, j, k], occ[i, j + 1, k]
+                        c, d = occ[i, j, k + 1], occ[i, j + 1, k + 1]
+                        if a and d and not b and not c:
+                            if density_3d[i, j + 1, k] >= density_3d[i, j, k + 1]:
+                                occ[i, j + 1, k] = True
+                            else:
+                                occ[i, j, k + 1] = True
+                            changed = True
+                        elif b and c and not a and not d:
+                            if density_3d[i, j, k] >= density_3d[i, j + 1, k + 1]:
+                                occ[i, j, k] = True
+                            else:
+                                occ[i, j + 1, k + 1] = True
+                            changed = True
+
+            # Fix 2x2x2 body-diagonal vertex pinches
+            for i in range(nx - 1):
+                for j in range(ny - 1):
+                    for k in range(nz - 1):
+                        block = occ[i:i + 2, j:j + 2, k:k + 2]
+                        if int(block.sum()) == 2:
+                            if (
+                                (block[0, 0, 0] and block[1, 1, 1])
+                                or (block[1, 0, 0] and block[0, 1, 1])
+                                or (block[0, 1, 0] and block[1, 0, 1])
+                                or (block[0, 0, 1] and block[1, 1, 0])
+                            ):
+                                dens_block = density_3d[i:i + 2, j:j + 2, k:k + 2]
+                                masked = np.where(block, -np.inf, dens_block)
+                                bi, bj, bk = np.unravel_index(int(np.argmax(masked)), (2, 2, 2))
+                                occ[i + bi, j + bj, k + bk] = True
+                                changed = True
+
+            if not changed:
+                break
+
+        return occ
+
     def _create_optimized_mesh(
         self,
         density: np.ndarray,
@@ -437,7 +528,8 @@ class TopologyOptimizer:
             keep_indices = np.argpartition(density, -n_keep)[-n_keep:]
             occ = np.zeros(n_elem, dtype=bool)
             occ[keep_indices] = True
-            occ_3d = occ.reshape(grid_shape)
+            density_3d = density.reshape(grid_shape)
+            occ_3d = self._resolve_non_manifold_voxels(occ.reshape(grid_shape), density_3d)
 
             stride_y = nz + 1
             stride_x = (ny + 1) * (nz + 1)

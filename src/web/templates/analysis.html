@@ -261,6 +261,47 @@
         return { stress: sSum / wSum, disp: [ux / wSum, uy / wSum, uz / wSum] };
     }
 
+    function subdivideGeometryForFea(nonIdxGeometry, maxEdgeLen, maxTriangles) {
+        let positions = Array.from(nonIdxGeometry.attributes.position.array);
+        const maxEdgeSq = maxEdgeLen * maxEdgeLen;
+        for (let pass = 0; pass < 4; pass++) {
+            const triCount = positions.length / 9;
+            if (triCount >= maxTriangles) break;
+            let didSplit = false;
+            const next = [];
+            for (let t = 0; t < triCount; t++) {
+                const b = t * 9;
+                const ax = positions[b], ay = positions[b + 1], az = positions[b + 2];
+                const bx = positions[b + 3], by = positions[b + 4], bz = positions[b + 5];
+                const cx = positions[b + 6], cy = positions[b + 7], cz = positions[b + 8];
+                const ab2 = (bx - ax) ** 2 + (by - ay) ** 2 + (bz - az) ** 2;
+                const bc2 = (cx - bx) ** 2 + (cy - by) ** 2 + (cz - bz) ** 2;
+                const ca2 = (ax - cx) ** 2 + (ay - cy) ** 2 + (az - cz) ** 2;
+                if (Math.max(ab2, bc2, ca2) > maxEdgeSq && (next.length / 9) + 4 <= maxTriangles) {
+                    const abx = 0.5 * (ax + bx), aby = 0.5 * (ay + by), abz = 0.5 * (az + bz);
+                    const bcx = 0.5 * (bx + cx), bcy = 0.5 * (by + cy), bcz = 0.5 * (bz + cz);
+                    const cax = 0.5 * (cx + ax), cay = 0.5 * (cy + ay), caz = 0.5 * (cz + az);
+                    next.push(
+                        ax, ay, az, abx, aby, abz, cax, cay, caz,
+                        abx, aby, abz, bx, by, bz, bcx, bcy, bcz,
+                        cax, cay, caz, bcx, bcy, bcz, cx, cy, cz,
+                        abx, aby, abz, bcx, bcy, bcz, cax, cay, caz
+                    );
+                    didSplit = true;
+                } else {
+                    next.push(ax, ay, az, bx, by, bz, cx, cy, cz);
+                }
+            }
+            positions = next;
+            if (!didSplit) break;
+        }
+        const out = new THREE.BufferGeometry();
+        out.setAttribute('position', new THREE.BufferAttribute(new Float32Array(positions), 3));
+        out.computeVertexNormals();
+        out.computeBoundingBox();
+        return out;
+    }
+
     function displayFeaGeometry(geometry, caption, applyStressColors, fieldData) {
         if (!feaScene) return;
         if (feaMesh) {
@@ -270,7 +311,7 @@
             feaMesh = null;
         }
 
-        const nonIdx = geometry.index ? geometry.toNonIndexed() : geometry;
+        let nonIdx = geometry.index ? geometry.toNonIndexed() : geometry;
         nonIdx.computeVertexNormals();
         nonIdx.computeBoundingBox();
         const centerOffset = nonIdx.boundingBox.getCenter(new THREE.Vector3());
@@ -281,6 +322,11 @@
         const maxDim = Math.max(size.x, size.y, size.z, 1e-3);
         const scale = 65 / maxDim;
 
+        const hasVolField = applyStressColors && fieldData && Array.isArray(fieldData.fea_nodes) && fieldData.fea_nodes.length > 0;
+        if (hasVolField) {
+            nonIdx = subdivideGeometryForFea(nonIdx, maxDim / 8.0, 4096);
+        }
+
         const pos = nonIdx.attributes.position;
         feaBasePositions = new Float32Array(pos.array.length);
         feaBasePositions.set(pos.array);
@@ -289,7 +335,6 @@
         const colors = new Float32Array(pos.count * 3);
         feaStressNormalized = new Float32Array(pos.count);
 
-        const hasVolField = applyStressColors && fieldData && Array.isArray(fieldData.fea_nodes) && fieldData.fea_nodes.length > 0;
         const centeredNodes = hasVolField
             ? fieldData.fea_nodes.map((p) => [p[0] - centerOffset.x, p[1] - centerOffset.y, p[2] - centerOffset.z])
             : null;

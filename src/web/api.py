@@ -1509,3 +1509,59 @@ def split_mesh_endpoint(file_id):
     except Exception as e:
         logger.exception("Mesh split error")
         return jsonify({"error": f"Mesh split failed: {e}"}), 500
+
+
+@api_bp.route("/gcode/preview/<filename>", methods=["GET"])
+def gcode_preview_from_results(filename):
+    """Parse a generated .gcode file in RESULTS_FOLDER into 3D layer toolpaths."""
+    safe_name = secure_filename(filename or "")
+    if not safe_name or not safe_name.lower().endswith(".gcode") or safe_name != filename:
+        return jsonify({"error": "Invalid G-code filename"}), 400
+
+    results_folder = Path(
+        current_app.config.get("RESULTS_FOLDER", current_app.config.get("UPLOAD_FOLDER", "./results"))
+    ).resolve()
+    target = (results_folder / safe_name).resolve()
+    if not str(target).startswith(str(results_folder)) or not target.is_file():
+        return jsonify({"error": "G-code file not found"}), 404
+
+    try:
+        from ..core.slicing.gcode_preview import parse_gcode_toolpaths
+
+        include_travel = request.args.get("travel", "1").lower() not in ("0", "false", "no")
+        gcode_text = target.read_text(encoding="utf-8", errors="ignore")
+        preview = parse_gcode_toolpaths(gcode_text, include_travel=include_travel)
+        return jsonify({"success": True, "filename": safe_name, "preview": preview.to_dict()}), 200
+    except Exception as e:
+        logger.exception("G-code preview error")
+        return jsonify({"error": f"Failed to parse G-code: {e}"}), 500
+
+
+@api_bp.route("/gcode/preview", methods=["POST"])
+def gcode_preview_upload():
+    """Parse an uploaded .gcode file or raw G-code text into 3D layer toolpaths."""
+    try:
+        from ..core.slicing.gcode_preview import parse_gcode_toolpaths
+
+        gcode_text = ""
+        filename = "uploaded.gcode"
+        if "file" in request.files:
+            f = request.files["file"]
+            if not f or not f.filename:
+                return jsonify({"error": "No G-code file provided"}), 400
+            filename = secure_filename(f.filename) or "uploaded.gcode"
+            if not filename.lower().endswith((".gcode", ".gco", ".g", ".nc")):
+                return jsonify({"error": "Unsupported G-code file extension"}), 400
+            gcode_text = f.read().decode("utf-8", errors="ignore")
+        else:
+            payload = request.get_json(silent=True) or {}
+            gcode_text = str(payload.get("gcode", "") or request.form.get("gcode", ""))
+            if not gcode_text.strip():
+                return jsonify({"error": "No G-code provided"}), 400
+
+        include_travel = request.args.get("travel", "1").lower() not in ("0", "false", "no")
+        preview = parse_gcode_toolpaths(gcode_text, include_travel=include_travel)
+        return jsonify({"success": True, "filename": filename, "preview": preview.to_dict()}), 200
+    except Exception as e:
+        logger.exception("G-code upload preview error")
+        return jsonify({"error": f"Failed to parse G-code: {e}"}), 500

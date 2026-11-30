@@ -15,6 +15,8 @@ from ..core.analysis import mesh_validator
 from ..core.analysis.mesh_repair import repair_mesh
 from ..core.recommendation import RecommendationEngine
 from ..core.slicing import SlicingEngine, SliceSettings
+from ..core.slicing.slicing_engine import InfillPattern
+from ..core.slicing.gcode_generator import GcodeGenerator, GcodeSettings
 from ..core.security import (
     sanitize_filename,
     validate_mesh_file,
@@ -414,15 +416,32 @@ def slice_mesh_api(file_id):
 
         sanitized_data = validation_result['sanitized_data']
 
+        layer_height = sanitized_data.get('layer_height')
+        infill_density = sanitized_data.get('infill_density')
+        print_speed = sanitized_data.get('print_speed')
+        support_enabled = sanitized_data.get('support_enabled')
+        support_angle = sanitized_data.get('support_angle')
+
+        raw_pattern = str(data.get('infill_pattern', 'gyroid')).strip().lower()
+        pattern_map = {p.value: p for p in InfillPattern}
+        infill_pattern = pattern_map.get(raw_pattern, InfillPattern.GYROID)
+
+        raw_perimeters = data.get('perimeter_count')
+        try:
+            perimeter_count = max(1, min(10, int(raw_perimeters))) if raw_perimeters is not None else 3
+        except (TypeError, ValueError):
+            perimeter_count = 3
+
         # Create slice settings
         settings = SliceSettings(
-            layer_height=sanitized_data.get('layer_height', 0.2),
-            infill_density=sanitized_data.get('infill_density', 20),
-            print_speed=sanitized_data.get('print_speed', 60),
-            support_enabled=sanitized_data.get('support_enabled', True),
-            # SliceSettings calls this support_threshold_angle; passing
-            # support_angle= raised TypeError for every API slice call.
-            support_threshold_angle=sanitized_data.get('support_angle', 45)
+            layer_height=0.2 if layer_height is None else float(layer_height),
+            adaptive_layers=bool(data.get('adaptive_layers', False)),
+            perimeter_count=perimeter_count,
+            infill_density=20.0 if infill_density is None else float(infill_density),
+            infill_pattern=infill_pattern,
+            print_speed=60.0 if print_speed is None else float(print_speed),
+            support_enabled=True if support_enabled is None else bool(support_enabled),
+            support_threshold_angle=45.0 if support_angle is None else float(support_angle),
         )
 
         # Find file
@@ -438,10 +457,34 @@ def slice_mesh_api(file_id):
         slicer = SlicingEngine(settings)
         slicing_result = slicer.slice_mesh(mesh)
 
+        # Generate and save downloadable G-code
+        gcode_url = None
+        gcode_lines = 0
+        gcode_commands = 0
+        try:
+            gcode_settings = GcodeSettings(
+                print_speed=settings.print_speed,
+                retraction_distance=0.8 if bool(data.get('retraction_enabled', True)) else 0.0,
+            )
+            gcode_result = GcodeGenerator(gcode_settings).generate_gcode(slicing_result.layers)
+            if gcode_result.success and gcode_result.gcode_content:
+                slice_id = str(uuid.uuid4())
+                gcode_filename = f"{slice_id}_sliced.gcode"
+                gcode_path = current_app.config['RESULTS_FOLDER'] / gcode_filename
+                gcode_path.write_text(gcode_result.gcode_content, encoding='utf-8')
+                gcode_url = url_for('result_file', filename=gcode_filename, _external=False)
+                gcode_lines = len(gcode_result.gcode_content.splitlines())
+                gcode_commands = int(gcode_result.total_commands)
+        except Exception as gcode_exc:
+            logger.warning("G-code generation skipped for %s: %s", file_id, gcode_exc)
+
         return jsonify({
             'total_layers': slicing_result.total_layers,
             'print_time_hours': slicing_result.total_print_time_seconds / 3600,
             'material_grams': slicing_result.total_material_grams,
+            'gcode_url': gcode_url,
+            'gcode_lines': gcode_lines,
+            'gcode_commands': gcode_commands,
             'layer_data': [
                 {
                     'z': layer.z_height,
@@ -450,7 +493,7 @@ def slice_mesh_api(file_id):
                     'infill_lines': len(layer.infill) + len(layer.solid_infill),
                     'supports': len(layer.supports),
                 }
-                for layer in slicing_result.layers[:10]  # First 10 layers as preview
+                for layer in slicing_result.layers
             ]
         })
 

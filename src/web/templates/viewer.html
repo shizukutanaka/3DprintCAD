@@ -325,6 +325,50 @@
                             <div id="decimateStatus" class="small text-muted">Watertight-preserving Garland-Heckbert QEM triangle simplification.</div>
                         </div>
                     </div>
+                    <div class="col-md-6">
+                        <div class="p-3 border rounded bg-light h-100">
+                            <h6 class="mb-2">3D CSG Boolean (Watertight SDF)</h6>
+                            <div class="row g-2 align-items-end mb-2">
+                                <div class="col-4">
+                                    <label for="boolOpSelect" class="form-label small mb-1">Operation</label>
+                                    <select class="form-select form-select-sm" id="boolOpSelect">
+                                        <option value="subtract" selected>Subtract</option>
+                                        <option value="union">Union</option>
+                                        <option value="intersect">Intersect</option>
+                                    </select>
+                                </div>
+                                <div class="col-4">
+                                    <label for="boolPrimSelect" class="form-label small mb-1">Primitive</label>
+                                    <select class="form-select form-select-sm" id="boolPrimSelect">
+                                        <option value="cylinder" selected>Cylinder Bore</option>
+                                        <option value="box">Box Pocket</option>
+                                        <option value="sphere">Sphere Cavity</option>
+                                    </select>
+                                </div>
+                                <div class="col-4">
+                                    <label for="boolSizeInput" class="form-label small mb-1">Size (mm)</label>
+                                    <input type="number" class="form-control form-control-sm" id="boolSizeInput" value="8" min="1" max="100" step="1">
+                                </div>
+                            </div>
+                            <button type="button" class="btn btn-sm btn-primary-custom w-100 mb-2" id="applyBooleanBtn">Apply 3D Boolean</button>
+                            <div id="booleanStatus" class="small text-muted">Watertight Marching-Tetrahedra SDF boolean cutout/union.</div>
+                        </div>
+                    </div>
+                    <div class="col-md-6">
+                        <div class="p-3 border rounded bg-light h-100">
+                            <h6 class="mb-2">3D Deviation Diff vs Original</h6>
+                            <div class="row g-2 align-items-end mb-2">
+                                <div class="col-5">
+                                    <label for="diffToleranceInput" class="form-label small mb-1">Tolerance (mm)</label>
+                                    <input type="number" class="form-control form-control-sm" id="diffToleranceInput" value="0.20" min="0.02" max="5" step="0.05">
+                                </div>
+                                <div class="col-7 d-grid">
+                                    <button type="button" class="btn btn-sm btn-outline-primary" id="applyMeshDiffBtn">Compare vs Original</button>
+                                </div>
+                            </div>
+                            <div id="meshDiffStatus" class="small text-muted">Computes Hausdorff, RMS, P95, and 3D deviation heatmap against the initially loaded STL.</div>
+                        </div>
+                    </div>
                 </div>
             </div>
         </div>
@@ -341,6 +385,7 @@
     let normalsHelper = null;
     let grid = null;
     let currentViewerFileId = null;
+    let originalViewerFileId = null;
     let clipPlane = new THREE.Plane(new THREE.Vector3(0, 0, -1), 0);
     let measureMode = false;
     let measurePoints = [];
@@ -608,6 +653,9 @@
 
     async function runBackendAnalysisForFileId(fileId) {
         currentViewerFileId = fileId;
+        if (!originalViewerFileId) {
+            originalViewerFileId = fileId;
+        }
         try {
             const valResp = await axios.post(`/api/validate/${fileId}`, {});
             const validation = valResp.data?.validation || null;
@@ -685,6 +733,7 @@
 
     async function loadLocalSTLFile(file) {
         if (!file) return;
+        originalViewerFileId = null;
         const loader = new THREE.STLLoader();
         const buffer = await file.arrayBuffer();
         const geometry = loader.parse(buffer);
@@ -931,6 +980,99 @@
         }
     }
 
+    async function applyViewerBoolean() {
+        const statusEl = document.getElementById('booleanStatus');
+        if (!currentViewerFileId) {
+            statusEl.innerHTML = '<span class="text-warning">Open an STL file first.</span>';
+            return;
+        }
+        const operation = document.getElementById('boolOpSelect').value || 'subtract';
+        const primitive = document.getElementById('boolPrimSelect').value || 'cylinder';
+        const size = parseFloat(document.getElementById('boolSizeInput').value || '8');
+        statusEl.textContent = `Running watertight SDF ${operation} (${primitive})...`;
+        try {
+            const resp = await axios.post(`/api/mesh/boolean/${currentViewerFileId}`, {
+                operation,
+                primitive,
+                diameter_mm: size,
+                resolution: 40
+            });
+            const d = resp.data;
+            const b = d.boolean;
+            currentViewerFileId = d.file_id;
+            const wtBadge = b.is_watertight ? 'watertight' : 'open';
+            statusEl.innerHTML = `${b.operation} ${b.primitive} (${b.faces.toLocaleString()} faces, ${wtBadge}, vol Δ ${b.volume_delta_pct}%) · <a href="${d.stl_url}" download>Download STL</a>`;
+            loadSTLFromUrl(d.stl_url, `Boolean ${operation} (${primitive})`, d.file_id);
+        } catch (err) {
+            statusEl.innerHTML = `<span class="text-danger">${err?.response?.data?.error || err.message}</span>`;
+        }
+    }
+
+    function applyDeviationHeatmap(faceDevs, toleranceMm) {
+        if (!mesh || !mesh.geometry || !Array.isArray(faceDevs)) return;
+        let geom = mesh.geometry;
+        if (geom.index) {
+            geom = geom.toNonIndexed();
+            mesh.geometry = geom;
+        }
+        const pos = geom.attributes.position;
+        const vertCount = pos.count;
+        const triCount = Math.floor(vertCount / 3);
+        const colors = new Float32Array(vertCount * 3);
+        const maxRef = Math.max(toleranceMm * 3.0, 0.25);
+        for (let t = 0; t < triCount; t++) {
+            const dev = t < faceDevs.length ? faceDevs[t] : 0;
+            const ratio = Math.min(1.0, Math.max(0.0, dev / maxRef));
+            // Blue (0 mm) -> Green (tolerance) -> Red (>= 3x tolerance)
+            let r, g, b;
+            if (ratio < 0.5) {
+                const u = ratio / 0.5;
+                r = 0.14 * (1 - u) + 0.13 * u;
+                g = 0.39 * (1 - u) + 0.77 * u;
+                b = 0.92 * (1 - u) + 0.37 * u;
+            } else {
+                const u = (ratio - 0.5) / 0.5;
+                r = 0.13 * (1 - u) + 0.94 * u;
+                g = 0.77 * (1 - u) + 0.27 * u;
+                b = 0.37 * (1 - u) + 0.27 * u;
+            }
+            for (let k = 0; k < 3; k++) {
+                const idx = (t * 3 + k) * 3;
+                colors[idx] = r;
+                colors[idx + 1] = g;
+                colors[idx + 2] = b;
+            }
+        }
+        geom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+        if (mesh.material) {
+            mesh.material.vertexColors = true;
+            mesh.material.color.set(0xffffff);
+            mesh.material.needsUpdate = true;
+        }
+    }
+
+    async function applyViewerMeshDiff() {
+        const statusEl = document.getElementById('meshDiffStatus');
+        if (!currentViewerFileId || !originalViewerFileId) {
+            statusEl.innerHTML = '<span class="text-warning">Open an STL file first.</span>';
+            return;
+        }
+        const tol = parseFloat(document.getElementById('diffToleranceInput').value || '0.20');
+        statusEl.textContent = 'Computing 3D surface deviation vs original...';
+        try {
+            const resp = await axios.post(`/api/mesh/compare/${currentViewerFileId}`, {
+                reference_file_id: originalViewerFileId,
+                tolerance_mm: tol
+            });
+            const diff = resp.data.deviation;
+            applyDeviationHeatmap(diff.face_deviations_mm, diff.tolerance_mm);
+            const badgeCls = diff.verdict === 'PASS' ? 'bg-success' : (diff.verdict === 'CAUTION' ? 'bg-warning text-dark' : 'bg-danger');
+            statusEl.innerHTML = `<span class="badge ${badgeCls}">${diff.verdict}</span> Hausdorff ${diff.hausdorff_mm} mm · RMS ${diff.rms_deviation_mm} mm · P95 ${diff.p95_deviation_mm} mm · ${diff.within_tolerance_pct}% &le; ${diff.tolerance_mm} mm (vol Δ ${diff.volume_delta_pct}%)`;
+        } catch (err) {
+            statusEl.innerHTML = `<span class="text-danger">${err?.response?.data?.error || err.message}</span>`;
+        }
+    }
+
     function clearMeasurements() {
         measurePoints = [];
         if (measureGroup) {
@@ -1158,6 +1300,8 @@
         document.getElementById('exportMeshBtn').addEventListener('click', applyViewerExport);
         document.getElementById('applyWallThicknessBtn').addEventListener('click', applyViewerWallThickness);
         document.getElementById('applyDecimateBtn').addEventListener('click', applyViewerDecimate);
+        document.getElementById('applyBooleanBtn').addEventListener('click', applyViewerBoolean);
+        document.getElementById('applyMeshDiffBtn').addEventListener('click', applyViewerMeshDiff);
         document.getElementById('measureToggleBtn').addEventListener('click', toggleMeasureMode);
         document.getElementById('measureClearBtn').addEventListener('click', clearMeasurements);
         renderer.domElement.addEventListener('click', onViewportMeasureClick);

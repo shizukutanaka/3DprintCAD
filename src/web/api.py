@@ -1644,3 +1644,118 @@ def mesh_decimate_endpoint(file_id):
     except Exception as e:
         logger.exception("Mesh decimation error")
         return jsonify({"error": f"Mesh decimation failed: {e}"}), 500
+
+
+@api_bp.route("/mesh/boolean/<file_id>", methods=["POST"])
+def mesh_boolean_endpoint(file_id):
+    """Apply a guaranteed-watertight 3D SDF CSG Boolean (subtract/union/intersect) with a primitive."""
+    try:
+        file_path = _resolve_uploaded_file(file_id)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except FileNotFoundError:
+        return jsonify({"error": "File not found"}), 404
+
+    upload_folder = Path(current_app.config["UPLOAD_FOLDER"])
+    results_folder = Path(current_app.config.get("RESULTS_FOLDER", upload_folder))
+    results_folder.mkdir(parents=True, exist_ok=True)
+
+    try:
+        from ..core.analysis.mesh_boolean_and_diff import csg_boolean_primitive
+
+        data = request.get_json(silent=True) or {}
+        operation = str(data.get("operation", "subtract")).strip().lower()
+        primitive = str(data.get("primitive", "cylinder")).strip().lower()
+        raw_size = data.get("size_mm")
+        if isinstance(raw_size, (list, tuple)) and len(raw_size) == 3:
+            size_mm = (float(raw_size[0]), float(raw_size[1]), float(raw_size[2]))
+        else:
+            d = float(data.get("diameter_mm", data.get("size", 8.0)))
+            h = float(data.get("height_mm", d * 3.0 if primitive == "cylinder" else d))
+            size_mm = (d, d, h)
+        raw_off = data.get("offset_mm", [0.0, 0.0, 0.0])
+        if isinstance(raw_off, (list, tuple)) and len(raw_off) == 3:
+            offset_mm = (float(raw_off[0]), float(raw_off[1]), float(raw_off[2]))
+        else:
+            offset_mm = (0.0, 0.0, 0.0)
+        resolution = int(data.get("resolution", 42))
+
+        mesh = load_mesh(file_path)
+        out_mesh, summary = csg_boolean_primitive(
+            mesh,
+            operation=operation,
+            primitive=primitive,
+            size_mm=size_mm,
+            offset_mm=offset_mm,
+            resolution=resolution,
+        )
+
+        new_file_id = str(uuid.uuid4())
+        out_name = f"{new_file_id}_bool_{operation}_{primitive}.stl"
+        out_mesh.export(str(results_folder / out_name))
+        out_mesh.export(str(upload_folder / out_name))
+
+        return (
+            jsonify(
+                {
+                    "success": True,
+                    "file_id": new_file_id,
+                    "stl_url": f"/results/{out_name}",
+                    "viewer_url": f"/viewer?file={new_file_id}",
+                    "slicer_url": f"/slicer?file={new_file_id}",
+                    "boolean": summary,
+                }
+            ),
+            200,
+        )
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except Exception as e:
+        logger.exception("Mesh CSG boolean error")
+        return jsonify({"error": f"CSG boolean failed: {e}"}), 500
+
+
+@api_bp.route("/mesh/compare/<file_id>", methods=["POST"])
+def mesh_compare_endpoint(file_id):
+    """Compute bidirectional 3D surface deviation (Hausdorff, Mean, RMS, P95, per-vertex heatmap) vs reference."""
+    try:
+        cmp_path = _resolve_uploaded_file(file_id)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except FileNotFoundError:
+        return jsonify({"error": "Comparison file not found"}), 404
+
+    data = request.get_json(silent=True) or {}
+    ref_id = str(data.get("reference_file_id", "")).strip()
+    if not ref_id:
+        return jsonify({"error": "reference_file_id is required"}), 400
+    try:
+        ref_path = _resolve_uploaded_file(ref_id)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except FileNotFoundError:
+        return jsonify({"error": "Reference file not found"}), 404
+
+    try:
+        from ..core.analysis.mesh_boolean_and_diff import compute_mesh_deviation
+
+        tolerance_mm = float(data.get("tolerance_mm", 0.20))
+        mesh_ref = load_mesh(ref_path)
+        mesh_cmp = load_mesh(cmp_path)
+        diff = compute_mesh_deviation(mesh_ref, mesh_cmp, tolerance_mm=tolerance_mm)
+        return (
+            jsonify(
+                {
+                    "success": True,
+                    "file_id": file_id,
+                    "reference_file_id": ref_id,
+                    "deviation": diff,
+                }
+            ),
+            200,
+        )
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except Exception as e:
+        logger.exception("Mesh deviation comparison error")
+        return jsonify({"error": f"Mesh comparison failed: {e}"}), 500

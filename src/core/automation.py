@@ -37,10 +37,16 @@ class AutoValidator:
             recommender = RecommendationEngine()
             recommendations = recommender.generate_recommendations(validation_result)
 
+            validation_payload = validation_result.to_dict()
+            validation_payload['mesh_stats'] = {
+                'vertex_count': int(len(mesh.vertices)),
+                'face_count': int(len(mesh.faces)),
+            }
+
             return {
                 'success': True,
                 'file': str(file_path),
-                'validation': validation_result.to_dict(),
+                'validation': validation_payload,
                 'recommendations': recommendations.to_dict(),
                 'auto_repairable': self._check_auto_repairable(validation_result)
             }
@@ -55,15 +61,27 @@ class AutoValidator:
 
     def _check_auto_repairable(self, validation_result) -> bool:
         """Check if issues are automatically repairable."""
-        auto_repairable_types = {
+        auto_repairable_codes = {
+            'GEOM_WATERTIGHT',
+            'GEOM_WINDING',
+            'GEOM_VOLUME',
+            'GEOM_MANIFOLD_VALIDATION_FAILED',
+            'GEOM_WATERTIGHTNESS_VALIDATION_FAILED',
+            'MANIFOLD_NON_MANIFOLD_EDGES',
+            'MANIFOLD_BOUNDARY_EDGES',
+            'MANIFOLD_INWARD_NORMALS',
+            'MANIFOLD_DEGENERATE_FACES',
+            'MANIFOLD_DUPLICATE_FACES',
+            'WATERTIGHT_HOLES',
             'non_manifold_edges',
             'degenerate_faces',
             'duplicate_vertices',
-            'inverted_normals'
+            'inverted_normals',
         }
 
         for issue in validation_result.issues:
-            if issue.type in auto_repairable_types:
+            issue_id = getattr(issue, 'code', None) or getattr(issue, 'type', None)
+            if issue_id in auto_repairable_codes:
                 return True
 
         return False
@@ -99,7 +117,7 @@ class AutoRepair:
             return validation
 
         # Check if repair is needed
-        if validation['validation']['is_valid']:
+        if validation['validation'].get('is_valid', validation['validation'].get('success', False)):
             return {
                 'success': True,
                 'repair_needed': False,
@@ -120,7 +138,11 @@ class AutoRepair:
         # Perform repair
         try:
             mesh = load_mesh(file_path)
-            repaired_mesh = repair_mesh(mesh, aggressive=aggressive)
+            repair_output = repair_mesh(mesh, aggressive=aggressive)
+            if isinstance(repair_output, tuple):
+                repaired_mesh, repair_summary = repair_output
+            else:
+                repaired_mesh, repair_summary = repair_output, None
 
             if repaired_mesh is None:
                 return {
@@ -134,12 +156,13 @@ class AutoRepair:
             if output_path is None:
                 output_path = file_path.parent / f"{file_path.stem}_repaired{file_path.suffix}"
 
+            output_path.parent.mkdir(parents=True, exist_ok=True)
             repaired_mesh.export(str(output_path))
 
             # Re-validate repaired mesh
             post_validation = self.validator.validate_and_report(output_path)
 
-            return {
+            response = {
                 'success': True,
                 'repair_needed': True,
                 'repaired': True,
@@ -151,6 +174,16 @@ class AutoRepair:
                     'issues_after': len(post_validation['validation']['issues'])
                 }
             }
+            if repair_summary is not None:
+                response['repair_summary'] = {
+                    'operations_performed': [
+                        op.operation.value for op in repair_summary.operations_performed
+                    ],
+                    'issues_fixed': list(repair_summary.issues_fixed),
+                    'remaining_issues': list(repair_summary.remaining_issues),
+                    'repair_success': bool(repair_summary.repair_success),
+                }
+            return response
 
         except Exception as e:
             logger.error(f"Auto-repair failed for {file_path}: {e}")
@@ -226,9 +259,12 @@ class BatchProcessor:
                 results['processed'] += 1
 
                 if result.get('success'):
+                    val_block = result.get('validation', {})
+                    if isinstance(val_block, dict) and 'validation' in val_block:
+                        val_block = val_block['validation']
                     if result.get('repaired'):
                         results['repaired'] += 1
-                    elif result.get('validation', {}).get('is_valid'):
+                    elif isinstance(val_block, dict) and val_block.get('is_valid', val_block.get('success', False)):
                         results['valid'] += 1
                 else:
                     results['failed'] += 1

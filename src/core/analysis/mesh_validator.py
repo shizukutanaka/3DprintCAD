@@ -134,6 +134,10 @@ class MeshValidationResult:
     def success(self) -> bool:
         return not any(issue.severity == "error" for issue in self.issues)
 
+    @property
+    def is_valid(self) -> bool:
+        return self.success
+
     def as_dict(self) -> Dict[str, object]:
         data: Dict[str, object] = {
             "path": str(self.path) if self.path else None,
@@ -143,6 +147,11 @@ class MeshValidationResult:
         }
         if self.metrics:
             data["metrics"] = self.metrics.as_dict()
+        return data
+
+    def to_dict(self) -> Dict[str, object]:
+        data = self.as_dict()
+        data["is_valid"] = self.success
         return data
 
 

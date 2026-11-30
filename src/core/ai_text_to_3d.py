@@ -50,6 +50,10 @@ class GeneratedModel:
     confidence_score: float = 0.0
     warnings: List[str] = field(default_factory=list)
 
+    @property
+    def success(self) -> bool:
+        return self.mesh is not None and len(self.mesh.faces) > 0
+
 
 @dataclass
 class ParsedShapeDescription:
@@ -826,6 +830,10 @@ class EnhancedTextTo3DGenerator:
         confidence = min(1.0, param_count / 5.0)  # Max 5 parameters
 
         return confidence
+
+
+text_to_3d_generator = TextTo3DGenerator()
+ai_chat_assistant = AIChatAssistant()
 
 
 def generate_3d_from_text(prompt: str, model: GenerationModel = GenerationModel.BASIC_PARAMETRIC) -> GeneratedModel:

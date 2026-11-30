@@ -340,19 +340,28 @@ class SimulationBasedDesigner:
 
         nodes = np.array(nodes)
 
-        # Create tetrahedral elements (simplified)
+        # Create 5-tetrahedron decomposition per voxel cell so every grid node is connected
         elements = []
+        n2 = n_divisions * n_divisions
         for i in range(n_divisions - 1):
             for j in range(n_divisions - 1):
                 for k in range(n_divisions - 1):
-                    # Create 6 tetrahedra per cube (simplified)
-                    base_idx = i * n_divisions**2 + j * n_divisions + k
+                    v000 = i * n2 + j * n_divisions + k
+                    v001 = v000 + 1
+                    v010 = v000 + n_divisions
+                    v011 = v010 + 1
+                    v100 = v000 + n2
+                    v101 = v100 + 1
+                    v110 = v100 + n_divisions
+                    v111 = v110 + 1
 
-                    # Only create a few tetrahedra per cube for simplicity
-                    tetra1 = [base_idx, base_idx + 1, base_idx + n_divisions, base_idx + n_divisions**2]
-                    tetra2 = [base_idx + 1, base_idx + n_divisions + 1, base_idx + n_divisions, base_idx + n_divisions**2 + 1]
-
-                    elements.extend([tetra1, tetra2])
+                    elements.extend([
+                        [v000, v100, v110, v101],
+                        [v000, v110, v010, v011],
+                        [v000, v001, v101, v011],
+                        [v111, v110, v101, v011],
+                        [v000, v110, v101, v011],
+                    ])
 
         return elements, nodes
 
@@ -409,11 +418,28 @@ class SimulationBasedDesigner:
             [0, 0, 0, 0, 0, (1 - 2*nu)/2]
         ])
 
-        # Shape function derivatives (simplified)
-        B = np.zeros((6, 12))  # Strain-displacement matrix
+        # Linear tetrahedral (TET4) shape function derivatives
+        coords = np.column_stack([np.ones(4), element_nodes])
+        try:
+            inv_coords = np.linalg.inv(coords)
+        except np.linalg.LinAlgError:
+            return np.zeros((12, 12)), np.zeros((12, 12))
 
-        # Simplified stiffness matrix calculation
-        K_element = volume * B.T @ C @ B
+        B = np.zeros((6, 12))  # Strain-displacement matrix
+        for a in range(4):
+            bx, by, bz = inv_coords[1, a], inv_coords[2, a], inv_coords[3, a]
+            col = 3 * a
+            B[0, col] = bx
+            B[1, col + 1] = by
+            B[2, col + 2] = bz
+            B[3, col] = by
+            B[3, col + 1] = bx
+            B[4, col + 1] = bz
+            B[4, col + 2] = by
+            B[5, col] = bz
+            B[5, col + 2] = bx
+
+        K_element = volume * (B.T @ C @ B)
 
         # Mass matrix (lumped)
         density = material.density

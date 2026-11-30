@@ -409,7 +409,10 @@ class MeshFeatureExtractor:
             # Check for consistent orientation
             # Calculate average normal
             avg_normal = np.mean(face_normals, axis=0)
-            avg_normal /= np.linalg.norm(avg_normal)
+            norm = float(np.linalg.norm(avg_normal))
+            if norm == 0.0 or not np.isfinite(norm):
+                return 0.0
+            avg_normal = avg_normal / norm
 
             # Calculate consistency score
             dot_products = np.dot(face_normals, avg_normal)
@@ -962,8 +965,10 @@ class AIDefectDetector:
         weights = models['weights']
 
         try:
-            # Scale features
+            # Scale features (skip unfitted scalers silently)
             scaler = self.scalers[defect_type]
+            if not hasattr(scaler, "scale_"):
+                return None
             scaled_features = scaler.transform(feature_array)
 
             # Get predictions from each model
@@ -994,8 +999,10 @@ class AIDefectDetector:
             return None
 
         try:
-            # Scale features
+            # Scale features (skip unfitted scalers silently)
             scaler = self.scalers[defect_type]
+            if not hasattr(scaler, "scale_"):
+                return None
             scaled_features = scaler.transform(feature_array)
 
             # Get prediction and probability
@@ -2839,7 +2846,9 @@ class InferenceOptimizer:
             gb_model = models['gb']
             weights = models.get('weights', {'rf': 0.5, 'gb': 0.5})
 
-            # Scale features
+            # Scale features (skip unfitted scalers silently)
+            if not hasattr(scaler, "scale_"):
+                return {'confidence': 0.0, 'model_type': 'ensemble'}
             scaled_features = scaler.transform(features.reshape(1, -1))
 
             # Get predictions from each model

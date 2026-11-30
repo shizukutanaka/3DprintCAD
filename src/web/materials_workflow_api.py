@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import logging
 import math
 import time
@@ -11,6 +12,7 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 import psutil
+import trimesh
 from flask import Blueprint, current_app, jsonify, request
 from werkzeug.utils import secure_filename
 
@@ -542,3 +544,47 @@ def convert_mesh_endpoint(file_id: str):
     except Exception as exc:
         logger.exception("Mesh format conversion failed")
         return jsonify({"success": False, "error": str(exc)}), 500
+
+
+@materials_workflow_bp.route("/simulation/analyze-field", methods=["POST"])
+def simulation_analyze_field_endpoint():
+    """Run SI-unit TET4 FEA for a selected load mode and return the 3D nodal stress/displacement field."""
+    from ..core.simulation_based_design import compute_volumetric_fea_field
+
+    try:
+        mesh = None
+        if "file" in request.files and request.files["file"] and request.files["file"].filename:
+            f = request.files["file"]
+            material = (request.form.get("material") or "petg").strip().lower()
+            load_magnitude = float(request.form.get("load_magnitude") or 1000.0)
+            load_mode = (request.form.get("load_mode") or "compression").strip().lower()
+            raw = f.read()
+            suffix = Path(f.filename).suffix.lstrip(".").lower() or "stl"
+            mesh = trimesh.load(io.BytesIO(raw), file_type=suffix)
+            if isinstance(mesh, trimesh.Scene):
+                mesh = mesh.dump(concatenate=True)
+        else:
+            payload = request.get_json(silent=True) or {}
+            file_id = str(payload.get("file_id") or "").strip()
+            material = str(payload.get("material") or "petg").strip().lower()
+            load_magnitude = float(payload.get("load_magnitude") or 1000.0)
+            load_mode = str(payload.get("load_mode") or "compression").strip().lower()
+            if not file_id:
+                return jsonify({"success": False, "error": "file or file_id is required"}), 400
+            mesh_path = _resolve_upload_for_postprocess(file_id)
+            if not mesh_path:
+                return jsonify({"success": False, "error": "File not found"}), 404
+            mesh = load_mesh(mesh_path)
+
+        field_data = compute_volumetric_fea_field(
+            mesh,
+            material_name=material,
+            load_magnitude=load_magnitude,
+            load_mode=load_mode,
+        )
+        return jsonify({"success": True, "field": field_data}), 200
+    except ValueError as exc:
+        return jsonify({"success": False, "error": str(exc)}), 400
+    except Exception as exc:
+        logger.exception("Volumetric FEA field analysis failed")
+        return jsonify({"success": False, "error": f"Volumetric FEA failed: {exc}"}), 500

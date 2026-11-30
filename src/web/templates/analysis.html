@@ -36,18 +36,29 @@
                         <input class="form-control" type="file" id="sa-file" accept=".stl,.obj,.step">
                     </div>
                     <div class="row">
-                        <div class="col-md-6 mb-3">
+                        <div class="col-md-4 mb-3">
                             <label for="sa-material" class="form-label">Material</label>
                             <select class="form-select" id="sa-material">
                                 <option value="pla" selected>PLA (50 MPa yield)</option>
                                 <option value="petg">PETG (50 MPa yield)</option>
                                 <option value="abs">ABS (40 MPa yield)</option>
                                 <option value="nylon">Nylon PA12 (48 MPa yield)</option>
+                                <option value="tpu">TPU 95A (15 MPa yield)</option>
+                                <option value="resin">SLA Resin (45 MPa yield)</option>
                                 <option value="aluminum">Aluminum (100 MPa yield)</option>
                                 <option value="steel">Steel (250 MPa yield)</option>
                             </select>
                         </div>
-                        <div class="col-md-6 mb-3">
+                        <div class="col-md-4 mb-3">
+                            <label for="sa-load-mode" class="form-label">Load Case</label>
+                            <select class="form-select" id="sa-load-mode">
+                                <option value="compression" selected>Top Compression</option>
+                                <option value="cantilever">Cantilever Bending</option>
+                                <option value="tension">Axial Tension</option>
+                                <option value="bending_3pt">3-Point Bending</option>
+                            </select>
+                        </div>
+                        <div class="col-md-4 mb-3">
                             <label for="sa-force" class="form-label">Force (N)</label>
                             <input type="number" class="form-control" id="sa-force" value="1000">
                         </div>
@@ -145,10 +156,12 @@
     let feaScene, feaCamera, feaRenderer, feaControls;
     let feaMesh = null;
     let feaBasePositions = null;
+    let feaVertexDispMm = null;
     let feaStressNormalized = null;
     let feaLastMaxStress = 0;
     let feaLastMaxDisp = 0;
     let feaLastYieldPa = 50e6;
+    let feaLastField = null;
 
     function jetColor(t) {
         const v = Math.max(0, Math.min(1, t));
@@ -210,7 +223,86 @@
         });
     }
 
-    function displayFeaGeometry(geometry, caption, applyStressColors) {
+    function interpolateTetFieldToVertex(vx, vy, vz, nodes, nodalStress, nodalDisp) {
+        // Inverse-distance-weighted k=4 interpolation from solved TET4 nodes (in centered STL mm)
+        const n = nodes.length;
+        let d0 = Infinity, d1 = Infinity, d2 = Infinity, d3 = Infinity;
+        let i0 = 0, i1 = 0, i2 = 0, i3 = 0;
+        for (let j = 0; j < n; j++) {
+            const dx = vx - nodes[j][0];
+            const dy = vy - nodes[j][1];
+            const dz = vz - nodes[j][2];
+            const d2v = dx * dx + dy * dy + dz * dz;
+            if (d2v < d0) {
+                d3 = d2; i3 = i2; d2 = d1; i2 = i1; d1 = d0; i1 = i0; d0 = d2v; i0 = j;
+            } else if (d2v < d1) {
+                d3 = d2; i3 = i2; d2 = d1; i2 = i1; d1 = d2v; i1 = j;
+            } else if (d2v < d2) {
+                d3 = d2; i3 = i2; d2 = d2v; i2 = j;
+            } else if (d2v < d3) {
+                d3 = d2v; i3 = j;
+            }
+        }
+        const ids = [i0, i1, i2, i3];
+        const ds = [d0, d1, d2, d3];
+        let wSum = 0, sSum = 0, ux = 0, uy = 0, uz = 0;
+        for (let k = 0; k < 4; k++) {
+            if (!isFinite(ds[k])) continue;
+            const w = 1.0 / (ds[k] + 1e-6);
+            const idx = ids[k];
+            wSum += w;
+            sSum += w * (nodalStress[idx] || 0);
+            const dv = nodalDisp[idx] || [0, 0, 0];
+            ux += w * dv[0];
+            uy += w * dv[1];
+            uz += w * dv[2];
+        }
+        if (wSum <= 0) return { stress: 0, disp: [0, 0, 0] };
+        return { stress: sSum / wSum, disp: [ux / wSum, uy / wSum, uz / wSum] };
+    }
+
+    function subdivideGeometryForFea(nonIdxGeometry, maxEdgeLen, maxTriangles) {
+        let positions = Array.from(nonIdxGeometry.attributes.position.array);
+        const maxEdgeSq = maxEdgeLen * maxEdgeLen;
+        for (let pass = 0; pass < 4; pass++) {
+            const triCount = positions.length / 9;
+            if (triCount >= maxTriangles) break;
+            let didSplit = false;
+            const next = [];
+            for (let t = 0; t < triCount; t++) {
+                const b = t * 9;
+                const ax = positions[b], ay = positions[b + 1], az = positions[b + 2];
+                const bx = positions[b + 3], by = positions[b + 4], bz = positions[b + 5];
+                const cx = positions[b + 6], cy = positions[b + 7], cz = positions[b + 8];
+                const ab2 = (bx - ax) ** 2 + (by - ay) ** 2 + (bz - az) ** 2;
+                const bc2 = (cx - bx) ** 2 + (cy - by) ** 2 + (cz - bz) ** 2;
+                const ca2 = (ax - cx) ** 2 + (ay - cy) ** 2 + (az - cz) ** 2;
+                if (Math.max(ab2, bc2, ca2) > maxEdgeSq && (next.length / 9) + 4 <= maxTriangles) {
+                    const abx = 0.5 * (ax + bx), aby = 0.5 * (ay + by), abz = 0.5 * (az + bz);
+                    const bcx = 0.5 * (bx + cx), bcy = 0.5 * (by + cy), bcz = 0.5 * (bz + cz);
+                    const cax = 0.5 * (cx + ax), cay = 0.5 * (cy + ay), caz = 0.5 * (cz + az);
+                    next.push(
+                        ax, ay, az, abx, aby, abz, cax, cay, caz,
+                        abx, aby, abz, bx, by, bz, bcx, bcy, bcz,
+                        cax, cay, caz, bcx, bcy, bcz, cx, cy, cz,
+                        abx, aby, abz, bcx, bcy, bcz, cax, cay, caz
+                    );
+                    didSplit = true;
+                } else {
+                    next.push(ax, ay, az, bx, by, bz, cx, cy, cz);
+                }
+            }
+            positions = next;
+            if (!didSplit) break;
+        }
+        const out = new THREE.BufferGeometry();
+        out.setAttribute('position', new THREE.BufferAttribute(new Float32Array(positions), 3));
+        out.computeVertexNormals();
+        out.computeBoundingBox();
+        return out;
+    }
+
+    function displayFeaGeometry(geometry, caption, applyStressColors, fieldData) {
         if (!feaScene) return;
         if (feaMesh) {
             feaScene.remove(feaMesh);
@@ -219,8 +311,10 @@
             feaMesh = null;
         }
 
-        const nonIdx = geometry.index ? geometry.toNonIndexed() : geometry;
+        let nonIdx = geometry.index ? geometry.toNonIndexed() : geometry;
         nonIdx.computeVertexNormals();
+        nonIdx.computeBoundingBox();
+        const centerOffset = nonIdx.boundingBox.getCenter(new THREE.Vector3());
         nonIdx.center();
         nonIdx.computeBoundingBox();
 
@@ -228,28 +322,42 @@
         const maxDim = Math.max(size.x, size.y, size.z, 1e-3);
         const scale = 65 / maxDim;
 
+        const hasVolField = applyStressColors && fieldData && Array.isArray(fieldData.fea_nodes) && fieldData.fea_nodes.length > 0;
+        if (hasVolField) {
+            nonIdx = subdivideGeometryForFea(nonIdx, maxDim / 8.0, 4096);
+        }
+
         const pos = nonIdx.attributes.position;
         feaBasePositions = new Float32Array(pos.array.length);
         feaBasePositions.set(pos.array);
+        feaVertexDispMm = new Float32Array(pos.array.length);
 
-        const minZ = nonIdx.boundingBox.min.z;
-        const spanZ = Math.max(nonIdx.boundingBox.max.z - minZ, 1e-3);
         const colors = new Float32Array(pos.count * 3);
         feaStressNormalized = new Float32Array(pos.count);
 
-        // Scale peak color intensity directly by real physical FEA utilization (max_stress / yield_strength)
+        const centeredNodes = hasVolField
+            ? fieldData.fea_nodes.map((p) => [p[0] - centerOffset.x, p[1] - centerOffset.y, p[2] - centerOffset.z])
+            : null;
+        const nodalStress = hasVolField ? fieldData.fea_nodal_stress_pa : null;
+        const nodalDisp = hasVolField ? fieldData.fea_nodal_disp_mm : null;
+
         const stressRatio = feaLastYieldPa > 0 ? (feaLastMaxStress / feaLastYieldPa) : 0;
-        const peakIntensity = Math.max(0.12, Math.min(1.0, Math.pow(Math.max(0, stressRatio), 0.65)));
+        const peakIntensity = Math.max(0.22, Math.min(1.0, Math.pow(Math.max(0, stressRatio), 0.55)));
+        const refMaxStress = Math.max(feaLastMaxStress, 1e-3);
 
         for (let i = 0; i < pos.count; i++) {
             const x = pos.getX(i);
             const y = pos.getY(i);
             const z = pos.getZ(i);
-            const heightRatio = (z - minZ) / spanZ;
-            const radial = Math.min(1, Math.hypot(x, y) / (maxDim * 0.55));
-            // Stress concentrates near fixed base (heightRatio ~ 0) & outer fibers, scaled by FEA peak stress
-            const geomWeight = (1.0 - 0.75 * heightRatio) * (0.65 + 0.35 * radial);
-            const stressNorm = Math.max(0.02, Math.min(1.0, geomWeight * peakIntensity));
+            let stressNorm = 0.05;
+            if (hasVolField) {
+                const interp = interpolateTetFieldToVertex(x, y, z, centeredNodes, nodalStress, nodalDisp);
+                feaVertexDispMm[i * 3] = interp.disp[0];
+                feaVertexDispMm[i * 3 + 1] = interp.disp[1];
+                feaVertexDispMm[i * 3 + 2] = interp.disp[2];
+                const rel = Math.max(0, Math.min(1.0, interp.stress / refMaxStress));
+                stressNorm = Math.max(0.02, Math.min(1.0, rel * peakIntensity));
+            }
             feaStressNormalized[i] = stressNorm;
             const [r, g, b] = jetColor(stressNorm);
             colors[i * 3] = r;
@@ -279,24 +387,23 @@
         const label = document.getElementById('feaDeformLabel');
         const factor = parseFloat(slider.value || '0');
         label.textContent = `${factor}x`;
-        if (!feaMesh || !feaBasePositions) return;
+        if (!feaMesh || !feaBasePositions || !feaVertexDispMm) return;
 
         const pos = feaMesh.geometry.attributes.position;
         feaMesh.geometry.computeBoundingBox();
-        const box = feaMesh.geometry.boundingBox;
-        const minZ = box.min.z;
-        const spanZ = Math.max(box.max.z - minZ, 1e-3);
-        // Scale 3D deflection directly from computed FEA max_displacement (m -> mm) * exaggeration factor
-        const physicalDispMm = Math.max(0.0, feaLastMaxDisp) * 1000.0;
-        const maxShift = Math.min(spanZ * 0.45, physicalDispMm * factor);
+        const size = feaMesh.geometry.boundingBox.getSize(new THREE.Vector3());
+        const maxCap = Math.max(size.x, size.y, size.z, 1.0) * 0.45;
+        const maxDispMm = Math.max(feaLastMaxDisp * 1000.0, 1e-9);
+        const effFactor = (maxDispMm * factor > maxCap) ? (maxCap / maxDispMm) : factor;
 
         for (let i = 0; i < pos.count; i++) {
             const bx = feaBasePositions[i * 3];
             const by = feaBasePositions[i * 3 + 1];
             const bz = feaBasePositions[i * 3 + 2];
-            const h = Math.max(0, (bz - minZ) / spanZ);
-            // Cantilever-style deflection increases quadratically toward the loaded top
-            pos.setXYZ(i, bx + maxShift * h * h, by, bz - maxShift * 0.25 * h);
+            const dx = feaVertexDispMm[i * 3] * effFactor;
+            const dy = feaVertexDispMm[i * 3 + 1] * effFactor;
+            const dz = feaVertexDispMm[i * 3 + 2] * effFactor;
+            pos.setXYZ(i, bx + dx, by + dy, bz + dz);
         }
         pos.needsUpdate = true;
         feaMesh.geometry.computeVertexNormals();
@@ -332,39 +439,42 @@
                 }
 
                 const selectedFile = fileInput.files[0];
+                const loadMode = document.getElementById('sa-load-mode').value || 'compression';
                 const formData = new FormData();
                 formData.append('file', selectedFile);
                 formData.append('material', material);
-                formData.append('force_magnitude', force);
+                formData.append('load_magnitude', force);
+                formData.append('load_mode', loadMode);
 
                 footer.style.display = 'block';
-                results.innerHTML = '<div class="alert alert-info mb-0">Running structural analysis...</div>';
+                results.innerHTML = '<div class="alert alert-info mb-0">Running volumetric TET4 FEA...</div>';
 
                 try {
-                    const resp = await fetch('/api/simulation/analyze', { method: 'POST', body: formData });
+                    const resp = await fetch('/api/simulation/analyze-field', { method: 'POST', body: formData });
                     const data = await resp.json();
-                    if (resp.ok && data.success) {
-                        const r = data.analysis_result;
-                        const maxStress = Number(r.max_stress) || 0;
-                        const yieldPa = MATERIAL_YIELD_PA[material] || 50e6;
-                        const sf = maxStress > 0 ? (yieldPa / maxStress) : 999;
-                        const verdict = sf >= 2.0 ? 'PASS' : (sf >= 1.2 ? 'CAUTION' : 'FAIL');
-                        const badgeCls = sf >= 2.0 ? 'bg-success' : (sf >= 1.2 ? 'bg-warning text-dark' : 'bg-danger');
+                    if (resp.ok && data.success && data.field) {
+                        const f = data.field;
+                        const maxStress = Number(f.max_stress_pa) || 0;
+                        const yieldPa = Number(f.yield_strength_pa) || MATERIAL_YIELD_PA[material] || 50e6;
+                        const sf = Number(f.safety_factor) || 999;
+                        const verdict = f.verdict || (sf >= 2.0 ? 'PASS' : (sf >= 1.2 ? 'CAUTION' : 'FAIL'));
+                        const badgeCls = verdict === 'PASS' ? 'bg-success' : (verdict === 'CAUTION' ? 'bg-warning text-dark' : 'bg-danger');
                         feaLastMaxStress = maxStress;
-                        feaLastMaxDisp = Number(r.max_displacement) || 0;
+                        feaLastMaxDisp = Number(f.max_displacement_m) || 0;
                         feaLastYieldPa = yieldPa;
-                        document.getElementById('feaLegendMax').textContent = `${(maxStress / 1e6).toFixed(2)} MPa`;
+                        feaLastField = f;
+                        document.getElementById('feaLegendMax').textContent = `${f.max_stress_mpa} MPa`;
 
                         results.innerHTML = `
                             <div class="alert alert-success mb-0">
                                 <div class="d-flex justify-content-between align-items-center mb-1">
-                                    <strong>Converged:</strong>
+                                    <strong>Converged (${f.load_mode}):</strong>
                                     <span class="badge ${badgeCls}">${verdict} · SF ${sf > 100 ? '>100' : sf.toFixed(2)}x</span>
                                 </div>
-                                <strong>Material:</strong> ${data.material_used} (Yield ${(yieldPa / 1e6).toFixed(0)} MPa)<br>
-                                <strong>Max Displacement:</strong> ${Number(r.max_displacement).toExponential(3)} m<br>
-                                <strong>Max Stress:</strong> ${maxStress.toExponential(3)} Pa (${(maxStress / 1e6).toFixed(3)} MPa)<br>
-                                <strong>Max Strain:</strong> ${Number(r.max_strain).toExponential(3)}
+                                <strong>Material:</strong> ${f.material.toUpperCase()} (Yield ${f.yield_strength_mpa} MPa)<br>
+                                <strong>Max Displacement:</strong> ${f.max_displacement_mm} mm (${Number(f.max_displacement_m).toExponential(3)} m)<br>
+                                <strong>Max Von Mises Stress:</strong> ${f.max_stress_mpa} MPa (${maxStress.toExponential(3)} Pa)<br>
+                                <strong>TET4 Mesh:</strong> ${f.node_count} nodes · ${f.element_count} elements
                             </div>`;
 
                         const reader = new FileReader();
@@ -372,8 +482,9 @@
                             const geom = new THREE.STLLoader().parse(ev.target.result);
                             displayFeaGeometry(
                                 geom,
-                                `FEA Peak-Scaled Stress Map (schematic cantilever profile) — ${selectedFile.name} (${data.material_used}, ${force} N, SF=${sf > 100 ? '>100' : sf.toFixed(2)}x)`,
-                                true
+                                `True TET4 Volumetric FEA Field (${f.load_mode} · ${f.node_count} nodes / ${f.element_count} tets) — ${selectedFile.name} (${f.material.toUpperCase()}, ${force} N, SF=${sf > 100 ? '>100' : sf.toFixed(2)}x)`,
+                                true,
+                                f
                             );
                         };
                         reader.readAsArrayBuffer(selectedFile);

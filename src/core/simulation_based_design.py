@@ -176,6 +176,8 @@ class AnalysisResult:
     iterations: int = 0
     error_estimate: float = 0.0
     mesh_quality: float = 1.0
+    nodes: Optional[np.ndarray] = None
+    elements: Optional[List[np.ndarray]] = None
 
 
 @dataclass
@@ -243,6 +245,8 @@ class SimulationBasedDesigner:
             result.stresses = self._calculate_stresses(result.displacements, elements, nodes_si, material)
             result.strains = self._calculate_strains(result.displacements, elements, nodes_si)
             result.safety_factors = self._calculate_safety_factors(result.stresses, material)
+            result.nodes = nodes
+            result.elements = elements
 
             return result
 
@@ -1102,3 +1106,201 @@ def get_design_recommendations(analysis_result: AnalysisResult,
         mesh = trimesh.Trimesh()  # Empty mesh as fallback
 
     return simulation_designer.generate_recommendations(analysis_result, material, mesh)
+
+
+def compute_volumetric_fea_field(
+    mesh: trimesh.Trimesh,
+    material_name: str = "petg",
+    load_magnitude: float = 1000.0,
+    load_mode: str = "compression",
+    length_unit_scale: float = 1e-3,
+) -> Dict[str, Any]:
+    """Run SI-unit TET4 FEA for a physical load mode and return the full 3D nodal field.
+
+    Supported ``load_mode`` values:
+    - ``compression``: bottom face fixed, uniform downward pressure on top face.
+    - ``cantilever``: left face (x_min) clamped, downward shear force on right face (x_max).
+    - ``tension``: bottom face fixed, uniform upward traction on top face.
+    - ``bending_3pt``: bottom end strips supported, downward load along top center strip.
+    """
+    mode = (load_mode or "compression").strip().lower()
+    if mode not in ("compression", "cantilever", "tension", "bending_3pt"):
+        raise ValueError(f"Unsupported load_mode '{load_mode}'. Expected compression, cantilever, tension, or bending_3pt.")
+
+    key = (material_name or "petg").strip().lower()
+    material = simulation_designer.materials.get(key, simulation_designer.materials["petg"])
+    load_n = float(load_magnitude)
+    if load_n <= 0:
+        raise ValueError("load_magnitude must be positive")
+
+    # Build the analysis mesh first so boundary/load locations snap cleanly to TET4 nodes
+    elements, nodes = simulation_designer._create_analysis_mesh(mesh)
+    mins = np.min(nodes, axis=0)
+    maxs = np.max(nodes, axis=0)
+    spans = np.maximum(maxs - mins, 1e-6)
+    tol_x = max(spans[0] * 1e-3, 1e-4)
+    tol_z = max(spans[2] * 1e-3, 1e-4)
+
+    loads: List[LoadCondition] = []
+    boundaries: List[BoundaryCondition] = []
+
+    if mode in ("compression", "tension"):
+        bottom_idx = np.where(np.abs(nodes[:, 2] - mins[2]) <= tol_z)[0]
+        for ni in bottom_idx:
+            boundaries.append(
+                BoundaryCondition(
+                    condition_type="fixed",
+                    location=nodes[int(ni)].copy(),
+                    constraints=["ux", "uy", "uz"],
+                )
+            )
+        area_top_m2 = max(
+            float(spans[0]) * float(length_unit_scale) * float(spans[1]) * float(length_unit_scale),
+            1e-9,
+        )
+        pressure_pa = load_n / area_top_m2
+        direction = np.array([0.0, 0.0, -1.0 if mode == "compression" else 1.0])
+        top_center = np.array([(mins[0] + maxs[0]) * 0.5, (mins[1] + maxs[1]) * 0.5, maxs[2]])
+        loads.append(
+            LoadCondition(
+                load_type="pressure",
+                magnitude=pressure_pa,
+                direction=direction,
+                location=top_center,
+            )
+        )
+    elif mode == "cantilever":
+        left_idx = np.where(np.abs(nodes[:, 0] - mins[0]) <= tol_x)[0]
+        for ni in left_idx:
+            boundaries.append(
+                BoundaryCondition(
+                    condition_type="fixed",
+                    location=nodes[int(ni)].copy(),
+                    constraints=["ux", "uy", "uz"],
+                )
+            )
+        right_idx = np.where(np.abs(nodes[:, 0] - maxs[0]) <= tol_x)[0]
+        per_node_f = load_n / max(len(right_idx), 1)
+        for ni in right_idx:
+            loads.append(
+                LoadCondition(
+                    load_type="force",
+                    magnitude=per_node_f,
+                    direction=np.array([0.0, 0.0, -1.0]),
+                    location=nodes[int(ni)].copy(),
+                )
+            )
+    elif mode == "bending_3pt":
+        end_band = max(spans[0] * 0.18, tol_x * 2.0)
+        support_idx = np.where(
+            (np.abs(nodes[:, 2] - mins[2]) <= tol_z)
+            & ((nodes[:, 0] <= mins[0] + end_band) | (nodes[:, 0] >= maxs[0] - end_band))
+        )[0]
+        for ni in support_idx:
+            boundaries.append(
+                BoundaryCondition(
+                    condition_type="fixed",
+                    location=nodes[int(ni)].copy(),
+                    constraints=["ux", "uy", "uz"],
+                )
+            )
+        mid_x = 0.5 * (mins[0] + maxs[0])
+        center_band = max(spans[0] * 0.22, tol_x * 2.0)
+        top_center_idx = np.where(
+            (np.abs(nodes[:, 2] - maxs[2]) <= tol_z)
+            & (np.abs(nodes[:, 0] - mid_x) <= center_band)
+        )[0]
+        if len(top_center_idx) == 0:
+            top_idx = np.where(np.abs(nodes[:, 2] - maxs[2]) <= tol_z)[0]
+            nearest = top_idx[np.argmin(np.abs(nodes[top_idx, 0] - mid_x))]
+            top_center_idx = np.array([nearest])
+        per_node_f = load_n / max(len(top_center_idx), 1)
+        for ni in top_center_idx:
+            loads.append(
+                LoadCondition(
+                    load_type="force",
+                    magnitude=per_node_f,
+                    direction=np.array([0.0, 0.0, -1.0]),
+                    location=nodes[int(ni)].copy(),
+                )
+            )
+
+    result = simulation_designer.analyze_design(
+        mesh,
+        material,
+        loads,
+        boundaries,
+        analysis_type=AnalysisType.STATIC,
+        length_unit_scale=length_unit_scale,
+    )
+
+    solved_nodes = result.nodes if result.nodes is not None else nodes
+    solved_elements = result.elements if result.elements is not None else elements
+    n_nodes = len(solved_nodes)
+
+    # Average per-element von Mises stress onto TET4 nodes
+    nodal_stress_sum = np.zeros(n_nodes, dtype=np.float64)
+    nodal_stress_cnt = np.zeros(n_nodes, dtype=np.float64)
+    elem_stresses = np.asarray(result.stresses, dtype=np.float64) if len(result.stresses) > 0 else np.zeros(len(solved_elements))
+    for ei, elem in enumerate(solved_elements):
+        s_val = float(elem_stresses[ei]) if ei < len(elem_stresses) else 0.0
+        for nid in elem[:4]:
+            ni = int(nid)
+            if 0 <= ni < n_nodes:
+                nodal_stress_sum[ni] += s_val
+                nodal_stress_cnt[ni] += 1.0
+    nodal_stress_pa = np.where(nodal_stress_cnt > 0, nodal_stress_sum / np.maximum(nodal_stress_cnt, 1.0), 0.0)
+
+    if len(result.displacements) >= n_nodes * 3:
+        disp_m = np.asarray(result.displacements[: n_nodes * 3], dtype=np.float64).reshape(n_nodes, 3)
+    else:
+        disp_m = np.zeros((n_nodes, 3), dtype=np.float64)
+    disp_mm = disp_m * 1000.0
+    disp_mags_m = np.linalg.norm(disp_m, axis=1)
+
+    max_stress_pa = float(np.max(elem_stresses)) if len(elem_stresses) > 0 else 0.0
+    min_stress_pa = float(np.min(elem_stresses)) if len(elem_stresses) > 0 else 0.0
+    mean_stress_pa = float(np.mean(elem_stresses)) if len(elem_stresses) > 0 else 0.0
+    max_disp_m = float(np.max(disp_mags_m)) if len(disp_mags_m) > 0 else 0.0
+    safety_factor = float(material.yield_strength / max_stress_pa) if max_stress_pa > 1e-6 else 999.0
+
+    if safety_factor >= 2.0:
+        verdict = "PASS"
+    elif safety_factor >= 1.2:
+        verdict = "CAUTION"
+    else:
+        verdict = "FAIL"
+
+    recs = simulation_designer.generate_recommendations(result, material, mesh)
+    rec_list = [
+        {
+            "issue_type": r.issue_type,
+            "severity": r.severity,
+            "description": r.description,
+            "suggested_fix": r.suggested_fix,
+        }
+        for r in recs
+    ]
+
+    return {
+        "load_mode": mode,
+        "material": key,
+        "load_magnitude_n": round(load_n, 2),
+        "yield_strength_pa": float(material.yield_strength),
+        "yield_strength_mpa": round(float(material.yield_strength) / 1e6, 2),
+        "max_stress_pa": round(max_stress_pa, 2),
+        "max_stress_mpa": round(max_stress_pa / 1e6, 3),
+        "min_stress_pa": round(min_stress_pa, 2),
+        "mean_stress_pa": round(mean_stress_pa, 2),
+        "max_displacement_m": max_disp_m,
+        "max_displacement_mm": round(max_disp_m * 1000.0, 5),
+        "safety_factor": round(min(safety_factor, 999.0), 2),
+        "verdict": verdict,
+        "node_count": n_nodes,
+        "element_count": len(solved_elements),
+        "converged": bool(result.converged),
+        "fea_nodes": [[round(float(v), 3) for v in row] for row in solved_nodes],
+        "fea_nodal_stress_pa": [round(float(s), 1) for s in nodal_stress_pa],
+        "fea_nodal_disp_mm": [[round(float(v), 5) for v in row] for row in disp_mm],
+        "recommendations": rec_list,
+    }

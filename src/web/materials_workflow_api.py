@@ -588,3 +588,75 @@ def simulation_analyze_field_endpoint():
     except Exception as exc:
         logger.exception("Volumetric FEA field analysis failed")
         return jsonify({"success": False, "error": f"Volumetric FEA failed: {exc}"}), 500
+
+
+@materials_workflow_bp.route("/simulation/tpms-lattice", methods=["POST"])
+def simulation_tpms_lattice_endpoint():
+    """Generate a guaranteed-watertight 3D TPMS lattice (Gyroid/Schwarz-P/Diamond) clipped to an STL."""
+    from ..core.analysis.tpms_lattice_generator import generate_tpms_lattice
+
+    upload_folder = Path(current_app.config["UPLOAD_FOLDER"])
+    results_folder = Path(current_app.config.get("RESULTS_FOLDER", upload_folder))
+    results_folder.mkdir(parents=True, exist_ok=True)
+
+    try:
+        mesh = None
+        if "file" in request.files and request.files["file"] and request.files["file"].filename:
+            f = request.files["file"]
+            lattice_type = (request.form.get("lattice_type") or "gyroid").strip().lower()
+            cell_size_mm = float(request.form.get("cell_size_mm") or 8.0)
+            relative_density = float(request.form.get("relative_density") or 0.35)
+            outer_skin_mm = float(request.form.get("outer_skin_mm") or 0.0)
+            resolution = int(request.form.get("resolution") or 42)
+            raw = f.read()
+            suffix = Path(f.filename).suffix.lstrip(".").lower() or "stl"
+            mesh = trimesh.load(io.BytesIO(raw), file_type=suffix)
+            if isinstance(mesh, trimesh.Scene):
+                mesh = mesh.dump(concatenate=True)
+        else:
+            payload = request.get_json(silent=True) or {}
+            file_id = str(payload.get("file_id") or "").strip()
+            lattice_type = str(payload.get("lattice_type") or "gyroid").strip().lower()
+            cell_size_mm = float(payload.get("cell_size_mm") or 8.0)
+            relative_density = float(payload.get("relative_density") or 0.35)
+            outer_skin_mm = float(payload.get("outer_skin_mm") or 0.0)
+            resolution = int(payload.get("resolution") or 42)
+            if not file_id:
+                return jsonify({"success": False, "error": "file or file_id is required"}), 400
+            mesh_path = _resolve_upload_for_postprocess(file_id)
+            if not mesh_path:
+                return jsonify({"success": False, "error": "File not found"}), 404
+            mesh = load_mesh(mesh_path)
+
+        out_mesh, summary = generate_tpms_lattice(
+            mesh,
+            lattice_type=lattice_type,
+            cell_size_mm=cell_size_mm,
+            relative_density=relative_density,
+            outer_skin_mm=outer_skin_mm,
+            resolution=resolution,
+        )
+
+        new_file_id = str(uuid.uuid4())
+        out_name = f"{new_file_id}_tpms_{summary['lattice_type']}.stl"
+        out_mesh.export(str(results_folder / out_name))
+        out_mesh.export(str(upload_folder / out_name))
+
+        return (
+            jsonify(
+                {
+                    "success": True,
+                    "file_id": new_file_id,
+                    "download_url": f"/results/{out_name}",
+                    "viewer_url": f"/viewer?file={new_file_id}",
+                    "slicer_url": f"/slicer?file={new_file_id}",
+                    "lattice": summary,
+                }
+            ),
+            200,
+        )
+    except ValueError as exc:
+        return jsonify({"success": False, "error": str(exc)}), 400
+    except Exception as exc:
+        logger.exception("TPMS lattice generation failed")
+        return jsonify({"success": False, "error": f"TPMS lattice failed: {exc}"}), 500

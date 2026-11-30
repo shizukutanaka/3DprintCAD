@@ -71,26 +71,37 @@ class TextTo3DGenerator:
     def __init__(self):
         self.logger = logging.getLogger(__name__)
 
-        # Shape templates and patterns
+        # Shape templates and patterns (most specific first)
         self.shape_patterns = {
-            # Basic primitives
-            r"(?:a |an )?cube(?: of size)? (.+)": ("cube", ["size"]),
-            r"(?:a |an )?sphere(?: with radius)? (.+)": ("sphere", ["radius"]),
-            r"(?:a |an )?cylinder(?: with radius)? (.+) (?:and height)? (.+)": ("cylinder", ["radius", "height"]),
-            r"(?:a |an )?cone(?: with radius)? (.+) (?:and height)? (.+)": ("cone", ["base_radius", "height"]),
+            # Flanges (before generic "with N holes" rule)
+            r"(?:a |an )?flange(?: with diameter ([\d.]+\s*(?:mm|cm|m|inches?|ft)?))?(?: and (\d+) holes?)?": ("flange", ["diameter", "holes"]),
+
+            # Complex shapes with holes / assemblies (must precede basic primitives)
+            r"(.+?)\s+with\s+(\d+)\s+holes?": ("perforated_shape", ["base_shape", "hole_count"]),
+            r"(.+?)\s+with\s+(.+?)\s+holes?": ("perforated_shape", ["base_shape", "hole_config"]),
+            r"(.+?)\s+connected to\s+(.+)": ("assembly", ["part1", "part2"]),
 
             # Mechanical components
-            r"(?:a |an )?gear with (\d+) teeth(?: and module)? (.+)": ("gear", ["teeth", "module"]),
-            r"(?:a |an )?shaft(?: with diameter)? (.+) (?:and length)? (.+)": ("shaft", ["diameter", "length"]),
-            r"(?:a |an )?bolt m(\d+)(?:x(\d+))?": ("bolt", ["diameter", "length"]),
+            r"(?:a |an )?(?:spur )?gear with (\d+) teeth(?: and module ([\d.]+\s*(?:mm|cm|m|inches?|ft)?))?(?: and (?:thickness|height) ([\d.]+\s*(?:mm|cm|m|inches?|ft)?))?": ("gear", ["teeth", "module", "thickness"]),
+            r"(?:a |an )?(\d+)[- ]?tooth (?:spur )?gear(?: (?:with )?module ([\d.]+\s*(?:mm|cm|m|inches?|ft)?))?": ("gear", ["teeth", "module"]),
+            r"(?:a |an )?(?:hex )?bolt\s*m(\d+(?:\.\d+)?)(?:\s*x\s*(\d+(?:\.\d+)?))?": ("bolt", ["diameter", "length"]),
+            r"(?:a |an )?(?:hex )?nut\s*m(\d+(?:\.\d+)?)": ("nut", ["diameter"]),
+            r"(?:a |an )?(?:washer|ring|tube)(?: with outer (?:radius|diameter) ([\d.]+\s*(?:mm|cm|m|inches?|ft)?))?(?: and inner (?:radius|diameter) ([\d.]+\s*(?:mm|cm|m|inches?|ft)?))?(?: and (?:height|thickness) ([\d.]+\s*(?:mm|cm|m|inches?|ft)?))?": ("washer", ["outer", "inner", "height"]),
+            r"(?:a |an )?(?:l[- ]?)?bracket(?: (\d+(?:\.\d+)?)\s*x\s*(\d+(?:\.\d+)?)(?:\s*x\s*(\d+(?:\.\d+)?))?)?": ("bracket", ["length", "height", "width"]),
+            r"(?:a |an )?shaft(?: with diameter)? ([\d.]+\s*(?:mm|cm|m|inches?|ft)?) (?:and length )?([\d.]+\s*(?:mm|cm|m|inches?|ft)?)": ("shaft", ["diameter", "length"]),
+
+            # Enclosures / boxes / plates
+            r"(?:a |an )?(?:hollow )?(?:enclosure|box|case)(?: (?:of size )?(\d+(?:\.\d+)?)\s*x\s*(\d+(?:\.\d+)?)\s*x\s*(\d+(?:\.\d+)?)(?:\s*mm)?)?": ("box", ["width", "depth", "height"]),
+
+            # Basic primitives
+            r"(?:a |an )?(?:hollow )?cube(?: of size)? ([\d.]+\s*(?:mm|cm|m|inches?|ft)?)": ("cube", ["size"]),
+            r"(?:a |an )?sphere(?: with radius)? ([\d.]+\s*(?:mm|cm|m|inches?|ft)?)": ("sphere", ["radius"]),
+            r"(?:a |an )?(?:hollow )?cylinder(?: with radius)? ([\d.]+\s*(?:mm|cm|m|inches?|ft)?) (?:and height )?([\d.]+\s*(?:mm|cm|m|inches?|ft)?)": ("cylinder", ["radius", "height"]),
+            r"(?:a |an )?cone(?: with radius)? ([\d.]+\s*(?:mm|cm|m|inches?|ft)?) (?:and height )?([\d.]+\s*(?:mm|cm|m|inches?|ft)?)": ("cone", ["base_radius", "height"]),
 
             # Architectural elements
             r"(?:a |an )?wall(?: of thickness)? (.+) (?:and height)? (.+) (?:and length)? (.+)": ("wall", ["thickness", "height", "length"]),
             r"(?:a |an )?door(?: with width)? (.+) (?:and height)? (.+)": ("door", ["width", "height"]),
-
-            # Complex shapes
-            r"(.+) with (.+) holes?": ("perforated_shape", ["base_shape", "hole_config"]),
-            r"(.+) connected to (.+)": ("assembly", ["part1", "part2"]),
         }
 
         # Unit conversion patterns
@@ -112,6 +123,12 @@ class TextTo3DGenerator:
             # Generate the model based on parsed description
             mesh = self._generate_mesh_from_description(parsed_description, request)
 
+            # Place model resting cleanly on the build plate (Z >= 0)
+            if mesh is not None and len(mesh.vertices) > 0 and mesh.bounds is not None:
+                min_z = float(mesh.bounds[0][2])
+                if abs(min_z) > 1e-9:
+                    mesh.apply_translation([0.0, 0.0, -min_z])
+
             # Create metadata
             metadata = {
                 "original_prompt": request.text_prompt,
@@ -121,7 +138,8 @@ class TextTo3DGenerator:
                 "vertex_count": len(mesh.vertices),
                 "face_count": len(mesh.faces),
                 "bounding_box": mesh.bounds.tolist() if mesh.bounds is not None else None,
-                "volume": float(mesh.volume) if mesh.is_watertight else 0.0,
+                "is_watertight": bool(mesh.is_watertight),
+                "volume": float(abs(mesh.volume)) if mesh.is_watertight else 0.0,
                 "surface_area": float(mesh.area),
             }
 
@@ -161,10 +179,14 @@ class TextTo3DGenerator:
             if match:
                 groups = match.groups()
                 dimensions = {}
+                relationships = self._extract_relationships(text)
 
                 # Extract dimensions with units
                 for i, param_name in enumerate(param_names):
-                    if i < len(groups):
+                    if i < len(groups) and groups[i] is not None:
+                        if param_name in ("base_shape", "part1", "part2"):
+                            relationships[param_name] = groups[i].strip()
+                            continue
                         value = self._parse_dimension(groups[i])
                         if value is not None:
                             dimensions[param_name] = value
@@ -173,7 +195,7 @@ class TextTo3DGenerator:
                     shape_type=shape_type,
                     dimensions=dimensions,
                     modifiers=self._extract_modifiers(text),
-                    relationships=self._extract_relationships(text)
+                    relationships=relationships
                 )
 
         # Fallback parsing for unrecognized patterns
@@ -182,9 +204,10 @@ class TextTo3DGenerator:
             modifiers=self._extract_modifiers(text)
         )
 
-    def _parse_dimension(self, text: str) -> Optional[float]:
+    def _parse_dimension(self, text: Optional[str]) -> Optional[float]:
         """Parse dimension from text with unit conversion."""
-
+        if not text:
+            return None
         text = text.strip()
 
         # Try unit patterns
@@ -246,67 +269,635 @@ class TextTo3DGenerator:
 
         return relationships
 
+    @staticmethod
+    def _signed_area_2d(pts: np.ndarray) -> float:
+        x = pts[:, 0]
+        y = pts[:, 1]
+        return 0.5 * float(np.sum(x * np.roll(y, -1) - np.roll(x, -1) * y))
+
+    @staticmethod
+    def _point_in_triangle_2d(p: np.ndarray, a: np.ndarray, b: np.ndarray, c: np.ndarray) -> bool:
+        def cross(o: np.ndarray, u: np.ndarray, v: np.ndarray) -> float:
+            return float((u[0] - o[0]) * (v[1] - o[1]) - (u[1] - o[1]) * (v[0] - o[0]))
+
+        c1 = cross(a, b, p)
+        c2 = cross(b, c, p)
+        c3 = cross(c, a, p)
+        eps = -1e-12
+        return (c1 >= eps and c2 >= eps and c3 >= eps) or (c1 <= -eps and c2 <= -eps and c3 <= -eps)
+
+    @classmethod
+    def _earclip_triangulate(cls, pts: np.ndarray, poly: List[int]) -> List[Tuple[int, int, int]]:
+        """Triangulate a simple CCW 2D polygon (indices into pts) via ear clipping."""
+        verts = list(poly)
+        triangles: List[Tuple[int, int, int]] = []
+        guard = len(verts) * len(verts) + 10
+        i = 0
+        while len(verts) > 3 and guard > 0:
+            guard -= 1
+            n = len(verts)
+            i %= n
+            prev_i = verts[(i - 1) % n]
+            curr_i = verts[i]
+            next_i = verts[(i + 1) % n]
+            a, b, c = pts[prev_i], pts[curr_i], pts[next_i]
+            cross_val = float((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]))
+            if cross_val > 1e-12:
+                is_ear = True
+                for idx in verts:
+                    if idx in (prev_i, curr_i, next_i):
+                        continue
+                    p = pts[idx]
+                    if (
+                        np.allclose(p, a, atol=1e-10)
+                        or np.allclose(p, b, atol=1e-10)
+                        or np.allclose(p, c, atol=1e-10)
+                    ):
+                        continue
+                    if cls._point_in_triangle_2d(p, a, b, c):
+                        is_ear = False
+                        break
+                if is_ear:
+                    triangles.append((prev_i, curr_i, next_i))
+                    verts.pop(i)
+                    continue
+            i += 1
+
+        if len(verts) == 3:
+            a, b, c = pts[verts[0]], pts[verts[1]], pts[verts[2]]
+            if abs((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])) > 1e-12:
+                triangles.append((verts[0], verts[1], verts[2]))
+        return triangles
+
+    @classmethod
+    def _triangulate_polygon_with_holes(
+        cls,
+        outer_pts: np.ndarray,
+        holes: Optional[List[np.ndarray]] = None,
+    ) -> Tuple[np.ndarray, List[Tuple[int, int, int]], List[int], List[List[int]]]:
+        """Bridge CW holes into a CCW outer ring (Eberly) and triangulate."""
+        outer = np.asarray(outer_pts, dtype=np.float64)
+        if cls._signed_area_2d(outer) < 0:
+            outer = outer[::-1].copy()
+
+        all_pts_list = [outer]
+        outer_ring = list(range(len(outer)))
+        hole_rings: List[List[int]] = []
+        offset = len(outer)
+
+        prepared_holes: List[Tuple[float, List[int]]] = []
+        for h in (holes or []):
+            h_arr = np.asarray(h, dtype=np.float64)
+            if cls._signed_area_2d(h_arr) > 0:
+                h_arr = h_arr[::-1].copy()
+            ring = list(range(offset, offset + len(h_arr)))
+            offset += len(h_arr)
+            all_pts_list.append(h_arr)
+            hole_rings.append(ring)
+            max_x = float(np.max(h_arr[:, 0]))
+            prepared_holes.append((max_x, ring))
+
+        pts = np.vstack(all_pts_list)
+        merged = list(outer_ring)
+
+        # Bridge rightmost hole first
+        prepared_holes.sort(key=lambda item: item[0], reverse=True)
+        for _, h_ring in prepared_holes:
+            m_pos = max(range(len(h_ring)), key=lambda idx: (pts[h_ring[idx], 0], pts[h_ring[idx], 1]))
+            m_idx = h_ring[m_pos]
+            m_pt = pts[m_idx]
+
+            # Ray cast +X from m_pt against merged polygon edges
+            best_x = float("inf")
+            best_edge = -1
+            n_m = len(merged)
+            for j in range(n_m):
+                a_idx = merged[j]
+                b_idx = merged[(j + 1) % n_m]
+                a_pt, b_pt = pts[a_idx], pts[b_idx]
+                if (a_pt[1] > m_pt[1]) == (b_pt[1] > m_pt[1]):
+                    continue
+                dy = b_pt[1] - a_pt[1]
+                if abs(dy) < 1e-12:
+                    continue
+                t = (m_pt[1] - a_pt[1]) / dy
+                ix = a_pt[0] + t * (b_pt[0] - a_pt[0])
+                if ix >= m_pt[0] - 1e-12 and ix < best_x:
+                    best_x = ix
+                    best_edge = j
+
+            if best_edge == -1:
+                # Fallback: closest vertex in merged to m_pt
+                p_pos = min(range(n_m), key=lambda j: float(np.sum((pts[merged[j]] - m_pt) ** 2)))
+            else:
+                a_pos = best_edge
+                b_pos = (best_edge + 1) % n_m
+                a_pt, b_pt = pts[merged[a_pos]], pts[merged[b_pos]]
+                p_pos = a_pos if a_pt[0] >= b_pt[0] else b_pos
+                p_pt = pts[merged[p_pos]]
+                i_pt = np.array([best_x, m_pt[1]], dtype=np.float64)
+
+                # Check reflex vertices inside triangle (M, I, P)
+                best_angle = float("inf")
+                best_dist = float("inf")
+                chosen_pos = p_pos
+                for j in range(n_m):
+                    v_idx = merged[j]
+                    if v_idx == merged[p_pos]:
+                        continue
+                    v_pt = pts[v_idx]
+                    if v_pt[0] < m_pt[0] - 1e-12:
+                        continue
+                    if cls._point_in_triangle_2d(v_pt, m_pt, i_pt, p_pt):
+                        prev_pt = pts[merged[(j - 1) % n_m]]
+                        next_pt = pts[merged[(j + 1) % n_m]]
+                        cross_v = float(
+                            (v_pt[0] - prev_pt[0]) * (next_pt[1] - v_pt[1])
+                            - (v_pt[1] - prev_pt[1]) * (next_pt[0] - v_pt[0])
+                        )
+                        if cross_v < 1e-12:  # reflex or collinear
+                            dx = v_pt[0] - m_pt[0]
+                            dy = abs(v_pt[1] - m_pt[1])
+                            ang = float(np.arctan2(dy, max(dx, 1e-12)))
+                            dist = float(dx * dx + dy * dy)
+                            if ang < best_angle - 1e-9 or (abs(ang - best_angle) <= 1e-9 and dist < best_dist):
+                                best_angle = ang
+                                best_dist = dist
+                                chosen_pos = j
+                p_pos = chosen_pos
+
+            ordered_hole = h_ring[m_pos:] + h_ring[:m_pos]
+            p_idx = merged[p_pos]
+            merged = (
+                merged[: p_pos + 1]
+                + ordered_hole
+                + [m_idx, p_idx]
+                + merged[p_pos + 1 :]
+            )
+
+        tris = cls._earclip_triangulate(pts, merged)
+        return pts, tris, outer_ring, hole_rings
+
+    @classmethod
+    def _extrude_2d_solid(
+        cls,
+        outer_pts: np.ndarray,
+        height: float,
+        holes: Optional[List[np.ndarray]] = None,
+        z_bottom: float = 0.0,
+    ) -> trimesh.Trimesh:
+        """Extrude a 2D polygon with optional holes into a watertight 3D mesh."""
+        pts, tris, outer_ring, hole_rings = cls._triangulate_polygon_with_holes(outer_pts, holes)
+        n = len(pts)
+        z_top = z_bottom + float(height)
+
+        verts_bot = np.column_stack([pts, np.full(n, z_bottom, dtype=np.float64)])
+        verts_top = np.column_stack([pts, np.full(n, z_top, dtype=np.float64)])
+        vertices = np.vstack([verts_bot, verts_top])
+
+        faces: List[Tuple[int, int, int]] = []
+        # Top cap (+Z) and bottom cap (-Z)
+        for a, b, c in tris:
+            faces.append((a + n, b + n, c + n))
+            faces.append((a, c, b))
+
+        # Side walls for outer (CCW) and every hole (CW)
+        for ring in [outer_ring] + hole_rings:
+            rn = len(ring)
+            for i in range(rn):
+                u = ring[i]
+                v = ring[(i + 1) % rn]
+                faces.append((u, v, v + n))
+                faces.append((u, v + n, u + n))
+
+        mesh = trimesh.Trimesh(vertices=vertices, faces=np.asarray(faces, dtype=np.int64), process=True)
+        if mesh.volume < 0:
+            mesh.invert()
+        return mesh
+
+    @staticmethod
+    def _circle_ring_2d(radius: float, segments: int = 32, cx: float = 0.0, cy: float = 0.0) -> np.ndarray:
+        angles = np.linspace(0.0, 2.0 * np.pi, segments, endpoint=False)
+        return np.column_stack([cx + radius * np.cos(angles), cy + radius * np.sin(angles)])
+
+    @staticmethod
+    def _rect_ring_2d(width: float, depth: float, cx: float = 0.0, cy: float = 0.0) -> np.ndarray:
+        hw, hd = width / 2.0, depth / 2.0
+        return np.array(
+            [
+                [cx - hw, cy - hd],
+                [cx + hw, cy - hd],
+                [cx + hw, cy + hd],
+                [cx - hw, cy + hd],
+            ],
+            dtype=np.float64,
+        )
+
+    @classmethod
+    def _build_spur_gear(cls, teeth: int, module: float, thickness: float) -> trimesh.Trimesh:
+        """Build a watertight 3D-printable spur gear with real teeth and center bore."""
+        teeth = max(6, min(72, int(teeth)))
+        module = max(0.5, float(module))
+        pitch_r = (teeth * module) / 2.0
+        outer_r = pitch_r + module
+        root_r = max(module * 1.2, pitch_r - 1.25 * module)
+        bore_r = max(1.5, min(root_r * 0.45, pitch_r * 0.25))
+
+        step = 2.0 * np.pi / teeth
+        pts: List[Tuple[float, float]] = []
+        for k in range(teeth):
+            base = k * step
+            # 4 points per tooth: root-start, tip-start, tip-end, root-end
+            for frac, r in (
+                (0.08, root_r),
+                (0.24, outer_r),
+                (0.56, outer_r),
+                (0.72, root_r),
+            ):
+                ang = base + frac * step
+                pts.append((r * np.cos(ang), r * np.sin(ang)))
+
+        outer_poly = np.asarray(pts, dtype=np.float64)
+        bore_hole = cls._circle_ring_2d(bore_r, segments=24)
+        return cls._extrude_2d_solid(outer_poly, height=max(1.0, float(thickness)), holes=[bore_hole])
+
+    @classmethod
+    def _build_hex_bolt(cls, diameter: float, length: float) -> trimesh.Trimesh:
+        """Build a watertight ISO-proportioned hex-head bolt (shared-ring stack)."""
+        d = max(2.0, float(diameter))
+        shank_len = max(4.0, float(length))
+        shank_r = d / 2.0
+        # ISO hex across-flats ~= 1.6*d -> circumradius = (1.6*d) / sqrt(3)
+        hex_r = max(shank_r * 1.45, (1.6 * d) / np.sqrt(3.0))
+        head_h = max(1.5, 0.7 * d)
+
+        hex_2d = cls._circle_ring_2d(hex_r, segments=6)
+        shank_2d = cls._circle_ring_2d(shank_r, segments=24)
+
+        # Triangulate shoulder (hex outer minus circular shank hole)
+        pts_sh, tris_sh, hex_ring, hole_rings = cls._triangulate_polygon_with_holes(hex_2d, [shank_2d])
+        shank_cw_ring = hole_rings[0]
+        n_sh = len(pts_sh)
+        n_hex = len(hex_ring)
+        n_shank = len(shank_cw_ring)
+
+        # Triangulate bottom hex cap and top shank cap
+        _, tris_hex_bot, _, _ = cls._triangulate_polygon_with_holes(hex_2d)
+        _, tris_shank_top, _, _ = cls._triangulate_polygon_with_holes(shank_2d)
+
+        # Unified vertex buffer:
+        # [0 .. n_hex-1]                       : hex bottom (z = 0)
+        # [n_hex .. n_hex + n_sh - 1]          : shoulder plane (z = head_h): hex_top + shank_bot (CW)
+        # [n_hex + n_sh .. n_hex + n_sh + n_shank - 1] : shank top (z = head_h + shank_len, same CW order as shank_bot)
+        verts_hex_bot = np.column_stack([pts_sh[:n_hex], np.zeros(n_hex)])
+        verts_shoulder = np.column_stack([pts_sh, np.full(n_sh, head_h)])
+        shank_cw_2d = pts_sh[shank_cw_ring]
+        verts_shank_top = np.column_stack([shank_cw_2d, np.full(n_shank, head_h + shank_len)])
+        vertices = np.vstack([verts_hex_bot, verts_shoulder, verts_shank_top])
+
+        off_sh = n_hex
+        off_top = n_hex + n_sh
+        faces: List[Tuple[int, int, int]] = []
+
+        # Bottom hex cap (-Z)
+        for a, b, c in tris_hex_bot:
+            faces.append((a, c, b))
+
+        # Hex outer side walls (z=0 .. head_h)
+        for i in range(n_hex):
+            u = i
+            v = (i + 1) % n_hex
+            faces.append((u, v, off_sh + v))
+            faces.append((u, off_sh + v, off_sh + u))
+
+        # Shoulder cap (+Z)
+        for a, b, c in tris_sh:
+            faces.append((off_sh + a, off_sh + b, off_sh + c))
+
+        # Shank side walls (z=head_h .. head_h+shank_len)
+        # shank_cw_ring is CW, so traversing backwards (CCW) gives outward normals
+        for i in range(n_shank):
+            u_local = (i + 1) % n_shank
+            v_local = i
+            u_bot = off_sh + shank_cw_ring[u_local]
+            v_bot = off_sh + shank_cw_ring[v_local]
+            u_top = off_top + u_local
+            v_top = off_top + v_local
+            faces.append((u_bot, v_bot, v_top))
+            faces.append((u_bot, v_top, u_top))
+
+        # Shank top cap (+Z); tris_shank_top indexes CCW shank_2d which is reversed(shank_cw_2d)
+        for a, b, c in tris_shank_top:
+            # Map CCW index -> CW index in verts_shank_top
+            ia = off_top + (n_shank - 1 - a)
+            ib = off_top + (n_shank - 1 - b)
+            ic = off_top + (n_shank - 1 - c)
+            faces.append((ia, ib, ic))
+
+        mesh = trimesh.Trimesh(vertices=vertices, faces=np.asarray(faces, dtype=np.int64), process=True)
+        if mesh.volume < 0:
+            mesh.invert()
+        return mesh
+
+    @classmethod
+    def _build_hex_nut(cls, diameter: float) -> trimesh.Trimesh:
+        """Build a watertight ISO-proportioned hex nut with center bore."""
+        d = max(2.0, float(diameter))
+        bore_r = d / 2.0
+        hex_r = max(bore_r * 1.5, (1.6 * d) / np.sqrt(3.0))
+        height = max(1.6, 0.8 * d)
+        hex_2d = cls._circle_ring_2d(hex_r, segments=6)
+        bore_2d = cls._circle_ring_2d(bore_r, segments=24)
+        return cls._extrude_2d_solid(hex_2d, height=height, holes=[bore_2d])
+
+    @classmethod
+    def _build_hollow_enclosure(
+        cls,
+        outer_2d: np.ndarray,
+        inner_2d: np.ndarray,
+        height: float,
+        wall_t: float,
+    ) -> trimesh.Trimesh:
+        """Build a watertight open-top hollow enclosure/cup with solid bottom floor."""
+        outer = np.asarray(outer_2d, dtype=np.float64)
+        if cls._signed_area_2d(outer) < 0:
+            outer = outer[::-1].copy()
+        inner = np.asarray(inner_2d, dtype=np.float64)
+        if cls._signed_area_2d(inner) < 0:
+            inner = inner[::-1].copy()
+
+        # Top rim triangulation (outer CCW with inner CW hole)
+        pts_rim, tris_rim, outer_ring, hole_rings = cls._triangulate_polygon_with_holes(outer, [inner])
+        inner_cw_ring = hole_rings[0]
+        n_out = len(outer_ring)
+        n_in = len(inner_cw_ring)
+        n_rim = len(pts_rim)
+
+        _, tris_bot, _, _ = cls._triangulate_polygon_with_holes(outer)
+        _, tris_floor, _, _ = cls._triangulate_polygon_with_holes(inner)
+
+        # Vertices:
+        # [0 .. n_out-1]                    : outer bottom (z = 0)
+        # [n_out .. n_out + n_rim - 1]      : top rim (z = height) = outer_top + inner_top(CW)
+        # [n_out + n_rim .. +n_in - 1]      : inner floor (z = wall_t, same CW order as inner_top)
+        verts_bot = np.column_stack([pts_rim[:n_out], np.zeros(n_out)])
+        verts_rim = np.column_stack([pts_rim, np.full(n_rim, height)])
+        verts_floor = np.column_stack([pts_rim[inner_cw_ring], np.full(n_in, wall_t)])
+        vertices = np.vstack([verts_bot, verts_rim, verts_floor])
+
+        off_rim = n_out
+        off_flr = n_out + n_rim
+        faces: List[Tuple[int, int, int]] = []
+
+        # Outer bottom cap (-Z)
+        for a, b, c in tris_bot:
+            faces.append((a, c, b))
+
+        # Outer walls (z = 0 .. height)
+        for i in range(n_out):
+            u = i
+            v = (i + 1) % n_out
+            faces.append((u, v, off_rim + v))
+            faces.append((u, off_rim + v, off_rim + u))
+
+        # Top rim (+Z)
+        for a, b, c in tris_rim:
+            faces.append((off_rim + a, off_rim + b, off_rim + c))
+
+        # Inner walls (z = wall_t .. height, inward-facing using CW ring)
+        for i in range(n_in):
+            u_top = off_rim + inner_cw_ring[i]
+            v_top = off_rim + inner_cw_ring[(i + 1) % n_in]
+            u_flr = off_flr + i
+            v_flr = off_flr + ((i + 1) % n_in)
+            faces.append((u_flr, v_flr, v_top))
+            faces.append((u_flr, v_top, u_top))
+
+        # Inner floor cap (+Z); map CCW inner -> CW verts_floor
+        for a, b, c in tris_floor:
+            ia = off_flr + (n_in - 1 - a)
+            ib = off_flr + (n_in - 1 - b)
+            ic = off_flr + (n_in - 1 - c)
+            faces.append((ia, ib, ic))
+
+        mesh = trimesh.Trimesh(vertices=vertices, faces=np.asarray(faces, dtype=np.int64), process=True)
+        if mesh.volume < 0:
+            mesh.invert()
+        return mesh
+
+    @classmethod
+    def _build_l_bracket(cls, length: float, height: float, width: float) -> trimesh.Trimesh:
+        """Build a watertight L-bracket extruded along width with printable thickness."""
+        L = max(10.0, float(length))
+        H = max(10.0, float(height))
+        W = max(5.0, float(width))
+        t = max(2.0, min(L, H) * 0.2)
+        profile = np.array(
+            [
+                [0.0, 0.0],
+                [L, 0.0],
+                [L, t],
+                [t, t],
+                [t, H],
+                [0.0, H],
+            ],
+            dtype=np.float64,
+        )
+        mesh = cls._extrude_2d_solid(profile, height=W)
+        # Rotate so L lies along X, W along Y, H upright along Z
+        mesh.apply_transform(trimesh.transformations.rotation_matrix(np.pi / 2.0, [1.0, 0.0, 0.0]))
+        return mesh
+
+    @classmethod
+    def _build_flange(cls, diameter: float, num_holes: int) -> trimesh.Trimesh:
+        """Build a watertight circular mounting flange with center bore and bolt circle."""
+        d = max(16.0, float(diameter))
+        outer_r = d / 2.0
+        bore_r = outer_r * 0.35
+        bolt_circle_r = (outer_r + bore_r) / 2.0
+        hole_r = max(1.2, min((outer_r - bore_r) * 0.22, 2.5))
+        n_holes = max(2, min(12, int(num_holes)))
+        thickness = max(3.0, d * 0.12)
+
+        outer = cls._circle_ring_2d(outer_r, segments=48)
+        holes = [cls._circle_ring_2d(bore_r, segments=24)]
+        for k in range(n_holes):
+            ang = 2.0 * np.pi * k / n_holes
+            hx = bolt_circle_r * np.cos(ang)
+            hy = bolt_circle_r * np.sin(ang)
+            holes.append(cls._circle_ring_2d(hole_r, segments=16, cx=hx, cy=hy))
+        return cls._extrude_2d_solid(outer, height=thickness, holes=holes)
+
     def _generate_mesh_from_description(self, description: ParsedShapeDescription,
                                       request: TextTo3DRequest) -> trimesh.Trimesh:
-        """Generate mesh from parsed description."""
+        """Generate watertight 3D CAD mesh from parsed description."""
 
         shape_type = description.shape_type
         dimensions = description.dimensions
+        is_hollow = "hollow" in description.modifiers
 
         try:
             if shape_type == "cube":
-                size = dimensions.get("size", 10.0)
+                size = max(2.0, float(dimensions.get("size", 10.0)))
+                if is_hollow:
+                    wall = max(1.6, min(3.0, size * 0.15))
+                    if size > 2.2 * wall:
+                        return self._build_hollow_enclosure(
+                            self._rect_ring_2d(size, size),
+                            self._rect_ring_2d(size - 2 * wall, size - 2 * wall),
+                            height=size,
+                            wall_t=wall,
+                        )
                 return trimesh.creation.box(extents=[size, size, size])
 
+            elif shape_type == "box":
+                width = max(4.0, float(dimensions.get("width", 30.0)))
+                depth = max(4.0, float(dimensions.get("depth", 20.0)))
+                height = max(4.0, float(dimensions.get("height", 15.0)))
+                if is_hollow:
+                    wall = max(1.6, min(3.0, min(width, depth, height) * 0.12))
+                    if min(width, depth) > 2.2 * wall and height > wall + 1.0:
+                        return self._build_hollow_enclosure(
+                            self._rect_ring_2d(width, depth),
+                            self._rect_ring_2d(width - 2 * wall, depth - 2 * wall),
+                            height=height,
+                            wall_t=wall,
+                        )
+                return trimesh.creation.box(extents=[width, depth, height])
+
             elif shape_type == "sphere":
-                radius = dimensions.get("radius", 5.0)
+                radius = max(1.0, float(dimensions.get("radius", 5.0)))
                 return trimesh.creation.uv_sphere(radius=radius)
 
             elif shape_type == "cylinder":
-                radius = dimensions.get("radius", 5.0)
-                height = dimensions.get("height", 10.0)
+                radius = max(1.0, float(dimensions.get("radius", 5.0)))
+                height = max(1.0, float(dimensions.get("height", 10.0)))
+                if is_hollow:
+                    wall = max(1.6, min(3.0, radius * 0.25))
+                    if radius > wall + 1.0:
+                        return self._build_hollow_enclosure(
+                            self._circle_ring_2d(radius, segments=32),
+                            self._circle_ring_2d(radius - wall, segments=32),
+                            height=height,
+                            wall_t=wall,
+                        )
                 return trimesh.creation.cylinder(radius=radius, height=height)
 
             elif shape_type == "cone":
-                radius = dimensions.get("base_radius", 5.0)
-                height = dimensions.get("height", 10.0)
+                radius = max(1.0, float(dimensions.get("base_radius", 5.0)))
+                height = max(1.0, float(dimensions.get("height", 10.0)))
                 return trimesh.creation.cone(radius=radius, height=height)
 
             elif shape_type == "gear":
-                # Simplified gear representation
                 teeth = int(dimensions.get("teeth", 12))
-                module = dimensions.get("module", 2.0)
-                outer_radius = (teeth * module) / 2
-                inner_radius = outer_radius * 0.8
-                height = module * 2
+                module = float(dimensions.get("module", 2.0))
+                thickness = float(dimensions.get("thickness", module * 2.5))
+                return self._build_spur_gear(teeth=teeth, module=module, thickness=thickness)
 
-                # Create basic cylindrical shape with teeth-like features
-                gear = trimesh.creation.cylinder(radius=outer_radius, height=height)
-                return gear
+            elif shape_type == "bolt":
+                diameter = float(dimensions.get("diameter", 6.0))
+                length = float(dimensions.get("length", diameter * 3.0))
+                return self._build_hex_bolt(diameter=diameter, length=length)
+
+            elif shape_type == "nut":
+                diameter = float(dimensions.get("diameter", 6.0))
+                return self._build_hex_nut(diameter=diameter)
+
+            elif shape_type == "washer":
+                outer_r = max(3.0, float(dimensions.get("outer", 12.0)))
+                inner_r = float(dimensions.get("inner", outer_r * 0.5))
+                inner_r = max(1.0, min(inner_r, outer_r * 0.85))
+                height = max(1.0, float(dimensions.get("height", 2.0)))
+                return self._extrude_2d_solid(
+                    self._circle_ring_2d(outer_r, segments=36),
+                    height=height,
+                    holes=[self._circle_ring_2d(inner_r, segments=24)],
+                )
+
+            elif shape_type == "bracket":
+                length = float(dimensions.get("length", 30.0))
+                height = float(dimensions.get("height", 30.0))
+                width = float(dimensions.get("width", 15.0))
+                return self._build_l_bracket(length=length, height=height, width=width)
+
+            elif shape_type == "flange":
+                diameter = float(dimensions.get("diameter", 40.0))
+                holes = int(dimensions.get("holes", 4))
+                return self._build_flange(diameter=diameter, num_holes=holes)
+
+            elif shape_type == "perforated_shape":
+                base_text = description.relationships.get("base_shape", "cube of size 20mm")
+                base_desc = self._parse_text_prompt(base_text)
+                n_holes = max(1, min(8, int(dimensions.get("hole_count", dimensions.get("hole_config", 2)))))
+                if base_desc.shape_type == "cylinder":
+                    r = max(6.0, float(base_desc.dimensions.get("radius", 12.0)))
+                    h = max(2.0, float(base_desc.dimensions.get("height", 10.0)))
+                    outer = self._circle_ring_2d(r, segments=36)
+                    if n_holes == 1:
+                        holes = [self._circle_ring_2d(r * 0.35, segments=20)]
+                    else:
+                        ring_r = r * 0.55
+                        hole_r = min(r * 0.2, (np.pi * ring_r / n_holes) * 0.55)
+                        holes = [
+                            self._circle_ring_2d(
+                                hole_r,
+                                segments=16,
+                                cx=ring_r * np.cos(2 * np.pi * k / n_holes),
+                                cy=ring_r * np.sin(2 * np.pi * k / n_holes),
+                            )
+                            for k in range(n_holes)
+                        ]
+                    return self._extrude_2d_solid(outer, height=h, holes=holes)
+                else:
+                    size = max(10.0, float(base_desc.dimensions.get("size", base_desc.dimensions.get("width", 20.0))))
+                    depth = max(10.0, float(base_desc.dimensions.get("depth", size)))
+                    height = max(2.0, float(base_desc.dimensions.get("height", size)))
+                    outer = self._rect_ring_2d(size, depth)
+                    if n_holes == 1:
+                        holes = [self._circle_ring_2d(min(size, depth) * 0.22, segments=20)]
+                    elif n_holes == 2:
+                        hr = min(size * 0.14, depth * 0.22)
+                        holes = [
+                            self._circle_ring_2d(hr, segments=16, cx=-size * 0.25, cy=0.0),
+                            self._circle_ring_2d(hr, segments=16, cx=size * 0.25, cy=0.0),
+                        ]
+                    else:
+                        ring_r = min(size, depth) * 0.28
+                        hr = min(size, depth) * 0.1
+                        holes = [
+                            self._circle_ring_2d(
+                                hr,
+                                segments=16,
+                                cx=ring_r * np.cos(2 * np.pi * k / n_holes),
+                                cy=ring_r * np.sin(2 * np.pi * k / n_holes),
+                            )
+                            for k in range(n_holes)
+                        ]
+                    return self._extrude_2d_solid(outer, height=height, holes=holes)
 
             elif shape_type == "shaft":
-                diameter = dimensions.get("diameter", 10.0)
-                length = dimensions.get("length", 50.0)
-                radius = diameter / 2
+                diameter = max(1.0, float(dimensions.get("diameter", 10.0)))
+                length = max(1.0, float(dimensions.get("length", 50.0)))
+                radius = diameter / 2.0
                 return trimesh.creation.cylinder(radius=radius, height=length)
 
             elif shape_type == "wall":
-                thickness = dimensions.get("thickness", 0.2)
-                height = dimensions.get("height", 3.0)
-                length = dimensions.get("length", 10.0)
+                thickness = max(0.5, float(dimensions.get("thickness", 2.0)))
+                height = max(1.0, float(dimensions.get("height", 30.0)))
+                length = max(1.0, float(dimensions.get("length", 100.0)))
                 return trimesh.creation.box(extents=[length, thickness, height])
 
             elif shape_type == "door":
-                width = dimensions.get("width", 0.9)
-                height = dimensions.get("height", 2.1)
-                thickness = 0.05
+                width = max(1.0, float(dimensions.get("width", 90.0)))
+                height = max(1.0, float(dimensions.get("height", 210.0)))
+                thickness = 5.0
                 return trimesh.creation.box(extents=[width, thickness, height])
 
             else:
                 # Default to a parametric box based on available dimensions
-                width = dimensions.get("width", dimensions.get("size", 10.0))
-                height = dimensions.get("height", dimensions.get("size", 10.0))
-                depth = dimensions.get("depth", dimensions.get("thickness", dimensions.get("size", 10.0)))
+                width = max(1.0, float(dimensions.get("width", dimensions.get("size", 10.0))))
+                height = max(1.0, float(dimensions.get("height", dimensions.get("size", 10.0))))
+                depth = max(1.0, float(dimensions.get("depth", dimensions.get("thickness", dimensions.get("size", 10.0)))))
                 return trimesh.creation.box(extents=[width, depth, height])
 
         except Exception as e:

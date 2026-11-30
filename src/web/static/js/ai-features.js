@@ -27,6 +27,42 @@ class AIFeatures {
         window.runStructuralAnalysis = this.runStructuralAnalysis;
         window.runTopologyOptimization = this.runTopologyOptimization;
 
+        // Bind programmatic click/Enter listeners (CSP blocks inline onclick handlers)
+        const generateBtn = document.getElementById('generateBtn');
+        if (generateBtn) {
+            generateBtn.removeAttribute('onclick');
+            generateBtn.addEventListener('click', (e) => {
+                e.preventDefault();
+                this.generateFromText();
+            });
+        }
+        const textPrompt = document.getElementById('textPrompt');
+        if (textPrompt) {
+            textPrompt.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter') {
+                    e.preventDefault();
+                    this.generateFromText();
+                }
+            });
+        }
+        const chatBtn = document.getElementById('chatBtn');
+        if (chatBtn) {
+            chatBtn.removeAttribute('onclick');
+            chatBtn.addEventListener('click', (e) => {
+                e.preventDefault();
+                this.askAIAssistant();
+            });
+        }
+        const chatQuery = document.getElementById('chatQuery');
+        if (chatQuery) {
+            chatQuery.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter') {
+                    e.preventDefault();
+                    this.askAIAssistant();
+                }
+            });
+        }
+
         // Add keyboard shortcuts
         document.addEventListener('keydown', (e) => {
             if (e.ctrlKey && e.key === 'g') {
@@ -273,12 +309,14 @@ class AIFeatures {
         statusDiv.innerHTML = '<small>Generating 3D model from text...</small>';
 
         try {
-            // Send request to backend
+            // Send request to backend with CSRF token
+            const csrfToken = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
+            const headers = { 'Content-Type': 'application/json' };
+            if (csrfToken) headers['X-CSRFToken'] = csrfToken;
+
             const response = await fetch('/api/ai/generate-3d', {
                 method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                },
+                headers: headers,
                 body: JSON.stringify({
                     prompt: prompt,
                     quality: 'medium'
@@ -293,10 +331,11 @@ class AIFeatures {
 
             if (result.success) {
                 statusDiv.className = 'alert alert-success';
+                const watertightBadge = result.metadata?.is_watertight ? ' · Watertight' : '';
                 statusDiv.innerHTML = `
                     <small>
                         <strong>Success!</strong> Generated ${result.metadata.vertex_count} vertices,
-                        ${result.metadata.face_count} faces.
+                        ${result.metadata.face_count} faces${watertightBadge}.
                         Confidence: ${(result.confidence_score * 100).toFixed(1)}%
                     </small>
                 `;
@@ -304,7 +343,7 @@ class AIFeatures {
                 // Clear input
                 promptInput.value = '';
 
-                // Show download option
+                // Show download and 3D viewer options
                 this.showModelDownload(result);
 
                 // Update file list if available
@@ -353,12 +392,14 @@ class AIFeatures {
         answerDiv.innerHTML = '<em>Analyzing your question...</em>';
 
         try {
-            // Send request to backend
+            // Send request to backend with CSRF token
+            const csrfToken = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
+            const headers = { 'Content-Type': 'application/json' };
+            if (csrfToken) headers['X-CSRFToken'] = csrfToken;
+
             const response = await fetch('/api/ai/chat', {
                 method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                },
+                headers: headers,
                 body: JSON.stringify({
                     query: query,
                     context: this.getCurrentContext()
@@ -374,14 +415,25 @@ class AIFeatures {
             // Display answer
             answerDiv.innerHTML = `<strong>Answer:</strong> ${result.answer}`;
 
-            // Display suggestions
+            // Display clickable suggestions without inline onclick (CSP-safe)
+            suggestionsDiv.innerHTML = '';
             if (result.suggestions && result.suggestions.length > 0) {
-                const suggestionsHtml = result.suggestions.map(suggestion =>
-                    `<div class="badge bg-light text-dark me-1 mb-1" style="cursor: pointer;" onclick="this.parentElement.parentElement.parentElement.querySelector('#chatQuery').value = '${suggestion.replace(/'/g, '\\\'')}'; this.parentElement.parentElement.parentElement.querySelector('#chatBtn').click();">${suggestion}</div>`
-                ).join('');
-                suggestionsDiv.innerHTML = `<strong>Suggestions:</strong><br>${suggestionsHtml}`;
-            } else {
-                suggestionsDiv.innerHTML = '';
+                const label = document.createElement('strong');
+                label.textContent = 'Suggestions:';
+                suggestionsDiv.appendChild(label);
+                suggestionsDiv.appendChild(document.createElement('br'));
+                result.suggestions.forEach((suggestion) => {
+                    const chip = document.createElement('button');
+                    chip.type = 'button';
+                    chip.className = 'badge bg-light text-dark border me-1 mb-1';
+                    chip.style.cursor = 'pointer';
+                    chip.textContent = suggestion;
+                    chip.addEventListener('click', () => {
+                        queryInput.value = suggestion;
+                        this.askAIAssistant();
+                    });
+                    suggestionsDiv.appendChild(chip);
+                });
             }
 
             // Clear input
@@ -399,16 +451,32 @@ class AIFeatures {
     }
 
     showModelDownload(result) {
-        // Create a temporary download link
+        const downloadUrl = result.download_url || `/api/download/generated/${encodeURIComponent(result.id || 'model')}`;
+        let sameOriginPath = downloadUrl;
+        try {
+            const parsed = new URL(downloadUrl, window.location.origin);
+            if (parsed.origin === window.location.origin) {
+                sameOriginPath = parsed.pathname + parsed.search;
+            }
+        } catch (e) {
+            // Fallback to downloadUrl as-is
+        }
+
         const downloadBtn = document.createElement('a');
-        downloadBtn.href = `/api/download/generated/${result.id || 'model'}.stl`;
+        downloadBtn.href = sameOriginPath;
         downloadBtn.download = 'generated_model.stl';
         downloadBtn.className = 'btn btn-sm btn-outline-success ms-2';
         downloadBtn.innerHTML = '<i class="bi bi-download me-1"></i>Download STL';
 
+        const viewBtn = document.createElement('a');
+        viewBtn.href = `/viewer?url=${encodeURIComponent(sameOriginPath)}`;
+        viewBtn.className = 'btn btn-sm btn-outline-primary ms-2';
+        viewBtn.innerHTML = '<i class="bi bi-box me-1"></i>View in 3D';
+
         const statusDiv = document.getElementById('generationStatus');
         if (statusDiv) {
             statusDiv.appendChild(downloadBtn);
+            statusDiv.appendChild(viewBtn);
         }
     }
 

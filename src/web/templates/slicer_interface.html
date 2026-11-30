@@ -235,6 +235,46 @@
                         <i class="bi bi-download"></i> Download Model + Supports
                     </a>
                 </div>
+                <hr class="my-3">
+                <h6 class="small fw-semibold mb-2">Build-Plate Auto-Nesting</h6>
+                <div class="row g-2 mb-2">
+                    <div class="col-6">
+                        <label for="nestCopiesInput" class="form-label small mb-0">Copies</label>
+                        <input type="number" min="2" max="16" value="4" class="form-control form-control-sm" id="nestCopiesInput">
+                    </div>
+                    <div class="col-6">
+                        <label for="nestSpacingInput" class="form-label small mb-0">Spacing (mm)</label>
+                        <input type="number" step="0.5" min="1" max="30" value="4" class="form-control form-control-sm" id="nestSpacingInput">
+                    </div>
+                </div>
+                <div class="d-grid gap-1 mb-2">
+                    <button type="button" class="btn btn-outline-success btn-sm" id="autoNestBtn">
+                        <i class="bi bi-grid-3x3-gap"></i> Auto-Nest on Plate
+                    </button>
+                </div>
+                <div id="nestStatus" class="small text-muted mb-3"></div>
+
+                <h6 class="small fw-semibold mb-2">Planar Cut / Split</h6>
+                <div class="row g-2 mb-2">
+                    <div class="col-6">
+                        <label for="splitAxisSelect" class="form-label small mb-0">Cut Axis</label>
+                        <select class="form-select form-select-sm" id="splitAxisSelect">
+                            <option value="z" selected>Z (Horizontal)</option>
+                            <option value="x">X (Vertical)</option>
+                            <option value="y">Y (Vertical)</option>
+                        </select>
+                    </div>
+                    <div class="col-6">
+                        <label for="splitRatioInput" class="form-label small mb-0">Cut %</label>
+                        <input type="number" min="15" max="85" value="50" class="form-control form-control-sm" id="splitRatioInput">
+                    </div>
+                </div>
+                <div class="d-grid gap-1 mb-2">
+                    <button type="button" class="btn btn-outline-info btn-sm" id="splitModelBtn">
+                        <i class="bi bi-scissors"></i> Split Model
+                    </button>
+                </div>
+                <div id="splitStatus" class="small text-muted"></div>
             </div>
         </div>
     </div>
@@ -601,6 +641,62 @@
         }
     }
 
+    async function runAutoNest() {
+        const statusEl = document.getElementById('nestStatus');
+        if (!currentFile && !currentFileId) {
+            statusEl.innerHTML = '<span class="text-warning">Open an STL file first.</span>';
+            return;
+        }
+        statusEl.textContent = 'Packing parts on 220×220 mm plate...';
+        try {
+            const fileId = await ensureUploaded();
+            const copies = parseInt(document.getElementById('nestCopiesInput').value || '4', 10);
+            const spacing = parseFloat(document.getElementById('nestSpacingInput').value || '4');
+            const resp = await axios.post(`/api/nest/${fileId}`, {
+                copies,
+                spacing_mm: spacing,
+                bed_x_mm: 220,
+                bed_y_mm: 220
+            });
+            const d = resp.data;
+            const n = d.nesting;
+            currentFileId = d.file_id;
+            currentFile = null;
+            new THREE.STLLoader().load(d.stl_url, (geom) => {
+                displaySTLGeometry(geom, `Nested Plate (${n.placed_count}x)`);
+            });
+            statusEl.innerHTML = `Packed <strong>${n.placed_count}x</strong> (${n.plate_utilization_pct}% plate, fits=${n.fits_on_plate}) · <a href="${d.stl_url}" download>Download Plate STL</a>`;
+        } catch (err) {
+            statusEl.innerHTML = `<span class="text-danger">${err?.response?.data?.error || err.message}</span>`;
+        }
+    }
+
+    async function runSplitModel() {
+        const statusEl = document.getElementById('splitStatus');
+        if (!currentFile && !currentFileId) {
+            statusEl.innerHTML = '<span class="text-warning">Open an STL file first.</span>';
+            return;
+        }
+        statusEl.textContent = 'Splitting mesh into watertight halves...';
+        try {
+            const fileId = await ensureUploaded();
+            const axis = document.getElementById('splitAxisSelect').value || 'z';
+            const ratio = parseFloat(document.getElementById('splitRatioInput').value || '50') / 100.0;
+            const resp = await axios.post(`/api/split/${fileId}`, { axis, ratio });
+            const d = resp.data;
+            const s = d.split;
+            statusEl.innerHTML = `
+                <div>Cut ${s.axis.toUpperCase()}=${s.cut_coordinate_mm}mm · Watertight: A=${s.part_a_watertight}, B=${s.part_b_watertight}</div>
+                <div class="mt-1">
+                    <a href="${d.part_a.stl_url}" download>Part A (${s.part_a_volume_mm3} mm³)</a> ·
+                    <a href="${d.part_b.stl_url}" download>Part B (${s.part_b_volume_mm3} mm³)</a>
+                </div>
+            `;
+        } catch (err) {
+            statusEl.innerHTML = `<span class="text-danger">${err?.response?.data?.error || err.message}</span>`;
+        }
+    }
+
     document.addEventListener('DOMContentLoaded', () => {
         initPreview();
 
@@ -628,6 +724,8 @@
         document.getElementById('sliceRunBtn').addEventListener('click', runSlice);
         document.getElementById('autoOrientBtn').addEventListener('click', runAutoOrient);
         document.getElementById('generateSupportsBtn').addEventListener('click', runGenerateSupports);
+        document.getElementById('autoNestBtn').addEventListener('click', runAutoNest);
+        document.getElementById('splitModelBtn').addEventListener('click', runSplitModel);
         document.getElementById('toggleSupportsBtn').addEventListener('click', () => {
             if (!supportMesh) return;
             supportMesh.visible = !supportMesh.visible;

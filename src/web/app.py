@@ -265,6 +265,18 @@ def create_app(config_name='development'):
     # Make i18n manager available to all templates
     app.i18n_manager = i18n_manager
 
+    @app.route('/favicon.ico')
+    def favicon():
+        from flask import Response
+        svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
+            '<rect width="32" height="32" rx="6" fill="#0052CC"/>'
+            '<path d="M16 6l9 5v10l-9 5-9-5V11z" fill="none" stroke="#fff" stroke-width="2.2"/>'
+            '<path d="M16 16l9-5M16 16v10M16 16L7 11" stroke="#fff" stroke-width="1.8"/>'
+            '</svg>'
+        )
+        return Response(svg, mimetype='image/svg+xml')
+
     # Language switching routes
     @app.route('/api/language/<language>')
     def set_language(language):

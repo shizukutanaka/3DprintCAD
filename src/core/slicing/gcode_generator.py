@@ -437,6 +437,7 @@ class GcodeGenerator:
             parameters={"Z": layer_data.z_height, "F": self.settings.travel_speed * 60},
             comment=f"Move to layer {layer_idx}"
         ))
+        self.current_position[2] = float(layer_data.z_height)
 
         # Process perimeters
         for perimeter in layer_data.perimeters:

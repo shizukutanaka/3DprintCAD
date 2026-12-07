@@ -660,3 +660,73 @@ def simulation_tpms_lattice_endpoint():
     except Exception as exc:
         logger.exception("TPMS lattice generation failed")
         return jsonify({"success": False, "error": f"TPMS lattice failed: {exc}"}), 500
+
+
+@materials_workflow_bp.route("/simulation/anisotropic-orient", methods=["POST"])
+def simulation_anisotropic_orient_endpoint():
+    """Optimize 3D build-plate orientation for orthotropic FDM layer strength and printability."""
+    from ..core.analysis.anisotropic_strength_optimizer import optimize_anisotropic_orientation
+
+    upload_folder = Path(current_app.config["UPLOAD_FOLDER"])
+    results_folder = Path(current_app.config.get("RESULTS_FOLDER", upload_folder))
+    results_folder.mkdir(parents=True, exist_ok=True)
+
+    try:
+        mesh = None
+        if "file" in request.files and request.files["file"] and request.files["file"].filename:
+            f = request.files["file"]
+            load_axis = (request.form.get("load_axis") or "x").strip().lower()
+            load_mode = (request.form.get("load_mode") or "tension").strip().lower()
+            load_force_n = float(request.form.get("load_force_n") or 250.0)
+            material = (request.form.get("material") or "pla").strip().lower()
+            raw = f.read()
+            suffix = Path(f.filename).suffix.lstrip(".").lower() or "stl"
+            mesh = trimesh.load(io.BytesIO(raw), file_type=suffix)
+            if isinstance(mesh, trimesh.Scene):
+                mesh = mesh.dump(concatenate=True)
+        else:
+            payload = request.get_json(silent=True) or {}
+            file_id = str(payload.get("file_id") or "").strip()
+            load_axis = str(payload.get("load_axis") or "x").strip().lower()
+            load_mode = str(payload.get("load_mode") or "tension").strip().lower()
+            load_force_n = float(payload.get("load_force_n") or 250.0)
+            material = str(payload.get("material") or "pla").strip().lower()
+            if not file_id:
+                return jsonify({"success": False, "error": "file or file_id is required"}), 400
+            mesh_path = _resolve_upload_for_postprocess(file_id)
+            if not mesh_path:
+                return jsonify({"success": False, "error": "File not found"}), 404
+            mesh = load_mesh(mesh_path)
+
+        best_mesh, report = optimize_anisotropic_orientation(
+            mesh,
+            load_axis=load_axis,
+            load_mode=load_mode,
+            load_force_n=load_force_n,
+            material=material,
+        )
+
+        new_file_id = str(uuid.uuid4())
+        out_name = f"{new_file_id}_aniso_optimal_{report['best_orientation']['id']}.stl"
+        best_mesh.export(str(results_folder / out_name))
+        best_mesh.export(str(upload_folder / out_name))
+
+        return (
+            jsonify(
+                {
+                    "success": True,
+                    "file_id": new_file_id,
+                    "download_url": f"/results/{out_name}",
+                    "viewer_url": f"/viewer?file={new_file_id}",
+                    "slicer_url": f"/slicer?file={new_file_id}",
+                    "anisotropic": report,
+                }
+            ),
+            200,
+        )
+    except ValueError as exc:
+        return jsonify({"success": False, "error": str(exc)}), 400
+    except Exception as exc:
+        logger.exception("Anisotropic orientation optimization failed")
+        return jsonify({"success": False, "error": f"Anisotropic optimization failed: {exc}"}), 500
+

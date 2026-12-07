@@ -388,6 +388,32 @@
                     </button>
                 </div>
                 <div id="resinDrainStatus" class="small text-muted"></div>
+                <hr class="my-2">
+                <div class="small fw-semibold mb-1"><i class="bi bi-rulers"></i> 3D Printer Calibration Benchmark</div>
+                <div class="row g-1 mb-2">
+                    <div class="col-6">
+                        <label for="calPresetSelect" class="form-label small mb-0">Benchmark</label>
+                        <select class="form-select form-select-sm" id="calPresetSelect">
+                            <option value="all_in_one" selected>All-in-One Plate</option>
+                            <option value="clearance_gauge">Clearance Gauge (6 Pins)</option>
+                            <option value="overhang_bridge">Overhang + Bridge</option>
+                        </select>
+                    </div>
+                    <div class="col-3">
+                        <label for="calNozzleInput" class="form-label small mb-0">Nozzle</label>
+                        <input type="number" min="0.2" max="1.0" step="0.1" value="0.4" class="form-control form-control-sm" id="calNozzleInput">
+                    </div>
+                    <div class="col-3">
+                        <label for="calMinClearanceInput" class="form-label small mb-0">Min Gap</label>
+                        <input type="number" min="0.05" max="0.40" step="0.05" value="0.15" class="form-control form-control-sm" id="calMinClearanceInput">
+                    </div>
+                </div>
+                <div class="d-grid gap-1 mb-2">
+                    <button type="button" class="btn btn-outline-success btn-sm" id="calibrationBenchBtn">
+                        <i class="bi bi-rulers"></i> Generate Calibration Plate
+                    </button>
+                </div>
+                <div id="calibrationBenchStatus" class="small text-muted"></div>
             </div>
         </div>
     </div>
@@ -1207,6 +1233,47 @@
         }
     }
 
+    async function runCalibrationBenchmark() {
+        const statusEl = document.getElementById('calibrationBenchStatus');
+        const preset = document.getElementById('calPresetSelect').value || 'all_in_one';
+        const nozzle_diameter_mm = parseFloat(document.getElementById('calNozzleInput').value || '0.4');
+        const min_clearance_mm = parseFloat(document.getElementById('calMinClearanceInput').value || '0.15');
+        statusEl.textContent = `Synthesizing watertight ${preset} calibration benchmark...`;
+        try {
+            const resp = await axios.post('/api/slicer/calibration-benchmark', {
+                preset,
+                nozzle_diameter_mm,
+                min_clearance_mm,
+                plate_thickness_mm: 5.0
+            });
+            const d = resp.data;
+            const c = d.calibration;
+            currentFileId = d.file_id;
+            const wtBadge = c.is_watertight ? 'watertight' : 'open';
+            const parts = [];
+            if (c.tested_clearances_mm && c.tested_clearances_mm.length) {
+                parts.push(`Gaps: <strong>${c.tested_clearances_mm.join(' / ')} mm</strong>`);
+            }
+            if (c.tested_overhang_angles_deg && c.tested_overhang_angles_deg.length) {
+                parts.push(`Overhangs: <strong>${c.tested_overhang_angles_deg.join('° / ')}°</strong>`);
+            }
+            if (c.tested_bridge_spans_mm && c.tested_bridge_spans_mm.length) {
+                parts.push(`Bridges: <strong>${c.tested_bridge_spans_mm.join(' / ')} mm</strong>`);
+            }
+            statusEl.innerHTML = `<span class="badge bg-success me-1">${wtBadge}</span>`
+                + `${c.extents_mm.join(' × ')} mm · ~${c.estimated_pla_g} g PLA · ${parts.join(' · ')}<br>`
+                + `<a href="${d.stl_url}" download>Download Calibration STL</a> · `
+                + `<a href="${d.viewer_url}">Inspect in Viewer</a>`;
+            new THREE.STLLoader().load(d.stl_url, (geom) => {
+                clearSplitPreview();
+                clearThermalHotspots();
+                displaySTLGeometry(geom, `Calibration Benchmark (${c.preset})`);
+            });
+        } catch (err) {
+            statusEl.innerHTML = `<span class="text-danger">${err?.response?.data?.error || err.message}</span>`;
+        }
+    }
+
     async function runThermalRisk() {
         const statusEl = document.getElementById('thermalRiskStatus');
         if (!currentFile && !currentFileId) {
@@ -1320,6 +1387,8 @@
             if (spEl) spEl.textContent = '';
             const rdEl = document.getElementById('resinDrainStatus');
             if (rdEl) rdEl.textContent = '';
+            const calEl = document.getElementById('calibrationBenchStatus');
+            if (calEl) calEl.textContent = '';
             const buffer = await file.arrayBuffer();
             const geometry = new THREE.STLLoader().parse(buffer);
             displaySTLGeometry(geometry, file.name);
@@ -1331,6 +1400,7 @@
         document.getElementById('splitModelBtn').addEventListener('click', runSplitModel);
         document.getElementById('thermalRiskBtn').addEventListener('click', runThermalRisk);
         document.getElementById('resinDrainBtn').addEventListener('click', runResinDrain);
+        document.getElementById('calibrationBenchBtn').addEventListener('click', runCalibrationBenchmark);
         document.getElementById('toggleSupportsBtn').addEventListener('click', () => {
             if (!supportMesh) return;
             supportMesh.visible = !supportMesh.visible;

@@ -290,7 +290,7 @@
                 </div>
                 <div id="nestStatus" class="small text-muted mb-3"></div>
 
-                <h6 class="small fw-semibold mb-2">Planar Cut / Split</h6>
+                <h6 class="small fw-semibold mb-2">Planar Cut / Split &amp; Connectors</h6>
                 <div class="row g-2 mb-2">
                     <div class="col-6">
                         <label for="splitAxisSelect" class="form-label small mb-0">Cut Axis</label>
@@ -303,6 +303,33 @@
                     <div class="col-6">
                         <label for="splitRatioInput" class="form-label small mb-0">Cut %</label>
                         <input type="number" min="15" max="85" value="50" class="form-control form-control-sm" id="splitRatioInput">
+                    </div>
+                </div>
+                <div class="row g-2 mb-2">
+                    <div class="col-6">
+                        <label for="splitConnectorSelect" class="form-label small mb-0">Connectors</label>
+                        <select class="form-select form-select-sm" id="splitConnectorSelect">
+                            <option value="none">Plain Cut</option>
+                            <option value="dowel_pins" selected>Dowel Pins</option>
+                        </select>
+                    </div>
+                    <div class="col-6">
+                        <label for="splitPinCountSelect" class="form-label small mb-0">Pins</label>
+                        <select class="form-select form-select-sm" id="splitPinCountSelect">
+                            <option value="1">1 Pin</option>
+                            <option value="2" selected>2 Pins</option>
+                            <option value="4">4 Pins</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="row g-2 mb-2">
+                    <div class="col-6">
+                        <label for="splitPinDiamInput" class="form-label small mb-0">Pin Ø (mm)</label>
+                        <input type="number" min="2" max="20" step="0.5" value="4.0" class="form-control form-control-sm" id="splitPinDiamInput">
+                    </div>
+                    <div class="col-6">
+                        <label for="splitClearanceInput" class="form-label small mb-0">Clearance (mm)</label>
+                        <input type="number" min="0.05" max="0.80" step="0.05" value="0.25" class="form-control form-control-sm" id="splitClearanceInput">
                     </div>
                 </div>
                 <div class="d-grid gap-1 mb-2">
@@ -957,17 +984,113 @@
         }
     }
 
+    let splitPreviewGroup = null;
+
+    function clearSplitPreview() {
+        if (splitPreviewGroup) {
+            scene.remove(splitPreviewGroup);
+            splitPreviewGroup.traverse((child) => {
+                if (child.geometry) child.geometry.dispose();
+                if (child.material) child.material.dispose();
+            });
+            splitPreviewGroup = null;
+        }
+        if (mesh) mesh.visible = true;
+    }
+
+    async function renderExplodedSplitPreview(urlA, urlB, axis, pinLenMm) {
+        clearSplitPreview();
+        const loader = new THREE.STLLoader();
+        const loadGeom = (url) => new Promise((resolve, reject) => loader.load(url, resolve, undefined, reject));
+        const [geomA, geomB] = await Promise.all([loadGeom(urlA), loadGeom(urlB)]);
+        geomA.computeVertexNormals();
+        geomB.computeVertexNormals();
+        geomA.computeBoundingBox();
+        geomB.computeBoundingBox();
+
+        const boxA = geomA.boundingBox;
+        const boxB = geomB.boundingBox;
+        const sizeA = boxA.getSize(new THREE.Vector3());
+        const sizeB = boxB.getSize(new THREE.Vector3());
+        const maxDim = Math.max(sizeA.x, sizeA.y, sizeA.z, sizeB.x, sizeB.y, sizeB.z, 1);
+        const scale = Math.min(1.0, 90 / maxDim);
+
+        const matA = new THREE.MeshStandardMaterial({ color: 0x3b82f6, metalness: 0.15, roughness: 0.45 });
+        const matB = new THREE.MeshStandardMaterial({ color: 0x10b981, metalness: 0.15, roughness: 0.45 });
+        const meshA = new THREE.Mesh(geomA, matA);
+        const meshB = new THREE.Mesh(geomB, matB);
+
+        const cA = boxA.getCenter(new THREE.Vector3());
+        const cB = boxB.getCenter(new THREE.Vector3());
+        const explodeGap = (pinLenMm + 12.0) * scale;
+
+        // STL Z-up -> Three.js Y-up via rotation.x = -PI/2
+        meshA.rotation.x = -Math.PI / 2;
+        meshB.rotation.x = -Math.PI / 2;
+        meshA.scale.setScalar(scale);
+        meshB.scale.setScalar(scale);
+
+        meshA.position.set(-cA.x * scale, -boxA.min.z * scale, cA.y * scale);
+        meshB.position.set(-cB.x * scale, -boxB.min.z * scale, cB.y * scale);
+
+        if (axis === 'z') {
+            meshB.position.y += (sizeA.z * scale) + explodeGap * 0.45;
+        } else if (axis === 'x') {
+            meshA.position.x -= explodeGap * 0.5;
+            meshB.position.x += explodeGap * 0.5;
+        } else {
+            meshA.position.z += explodeGap * 0.5;
+            meshB.position.z -= explodeGap * 0.5;
+        }
+
+        splitPreviewGroup = new THREE.Group();
+        splitPreviewGroup.add(meshA);
+        splitPreviewGroup.add(meshB);
+        scene.add(splitPreviewGroup);
+        if (mesh) mesh.visible = false;
+    }
+
     async function runSplitModel() {
         const statusEl = document.getElementById('splitStatus');
         if (!currentFile && !currentFileId) {
             statusEl.innerHTML = '<span class="text-warning">Open an STL file first.</span>';
             return;
         }
-        statusEl.textContent = 'Splitting mesh into watertight halves...';
+        const connectorType = document.getElementById('splitConnectorSelect')?.value || 'none';
+        statusEl.textContent = connectorType === 'dowel_pins'
+            ? 'Generating watertight halves with chamfered dowel pins & clearance sockets...'
+            : 'Splitting mesh into watertight halves...';
         try {
             const fileId = await ensureUploaded();
             const axis = document.getElementById('splitAxisSelect').value || 'z';
             const ratio = parseFloat(document.getElementById('splitRatioInput').value || '50') / 100.0;
+
+            if (connectorType === 'dowel_pins') {
+                const pinCount = parseInt(document.getElementById('splitPinCountSelect')?.value || '2', 10);
+                const pinDiam = parseFloat(document.getElementById('splitPinDiamInput')?.value || '4.0');
+                const clearance = parseFloat(document.getElementById('splitClearanceInput')?.value || '0.25');
+                const resp = await axios.post(`/api/slicer/split-connectors/${fileId}`, {
+                    axis,
+                    ratio,
+                    pin_count: pinCount,
+                    pin_diameter_mm: pinDiam,
+                    clearance_mm: clearance
+                });
+                const d = resp.data;
+                const s = d.split;
+                await renderExplodedSplitPreview(d.part_a.stl_url, d.part_b.stl_url, s.axis, s.pin_length_mm);
+                statusEl.innerHTML = `
+                    <div><span class="badge bg-info text-dark">${s.pin_count} Dowel Pin${s.pin_count > 1 ? 's' : ''}</span> · Pin Ø${s.pin_diameter_mm}mm / Socket Ø${s.socket_diameter_mm}mm (Δ${s.clearance_mm}mm)</div>
+                    <div class="mt-1">Watertight: A=${s.part_a_watertight}, B=${s.part_b_watertight}</div>
+                    <div class="mt-1">
+                        <a href="${d.part_a.stl_url}" download>Part A Pins (${s.part_a_volume_mm3} mm³)</a> ·
+                        <a href="${d.part_b.stl_url}" download>Part B Sockets (${s.part_b_volume_mm3} mm³)</a>
+                    </div>
+                `;
+                return;
+            }
+
+            clearSplitPreview();
             const resp = await axios.post(`/api/split/${fileId}`, { axis, ratio });
             const d = resp.data;
             const s = d.split;
@@ -1126,8 +1249,11 @@
             currentFile = file;
             currentFileId = null;
             clearThermalHotspots();
+            clearSplitPreview();
             const thEl = document.getElementById('thermalRiskStatus');
             if (thEl) thEl.textContent = '';
+            const spEl = document.getElementById('splitStatus');
+            if (spEl) spEl.textContent = '';
             const buffer = await file.arrayBuffer();
             const geometry = new THREE.STLLoader().parse(buffer);
             displaySTLGeometry(geometry, file.name);

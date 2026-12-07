@@ -204,3 +204,80 @@ def thermal_risk_endpoint(file_id: str):
     except Exception as exc:
         logger.exception("Thermal warping simulation failed")
         return jsonify({"success": False, "error": f"Thermal risk simulation failed: {exc}"}), 500
+
+
+@slicer_advanced_bp.route("/slicer/split-connectors/<file_id>", methods=["POST"])
+def split_connectors_endpoint(file_id: str):
+    """Split a 3D mesh into two watertight halves with alignment dowel pins & clearance sockets."""
+    mesh_path = _resolve_upload_path(file_id)
+    if not mesh_path:
+        return jsonify({"success": False, "error": "File not found"}), 404
+
+    data = request.get_json(silent=True) or {}
+    try:
+        from ..core.analysis.split_connectors import split_mesh_with_dowel_connectors
+
+        axis = str(data.get("axis", "z")).strip().lower()
+        ratio = float(data.get("ratio", 0.5))
+        if ratio > 1.0:
+            ratio = ratio / 100.0
+        pin_count = int(data.get("pin_count", 2))
+        pin_diameter_mm = float(data.get("pin_diameter_mm", 4.0))
+        pin_length_mm = float(data.get("pin_length_mm", 5.0))
+        clearance_mm = float(data.get("clearance_mm", 0.25))
+        resolution = int(data.get("resolution", 44))
+
+        mesh = load_mesh(mesh_path)
+        part_a, part_b, summary = split_mesh_with_dowel_connectors(
+            mesh,
+            axis=axis,
+            ratio=ratio,
+            pin_count=pin_count,
+            pin_diameter_mm=pin_diameter_mm,
+            pin_length_mm=pin_length_mm,
+            clearance_mm=clearance_mm,
+            resolution=resolution,
+        )
+
+        upload_folder = Path(current_app.config["UPLOAD_FOLDER"])
+        results_folder = Path(current_app.config.get("RESULTS_FOLDER", upload_folder))
+        results_folder.mkdir(parents=True, exist_ok=True)
+        uid = uuid.uuid4().hex[:8]
+        stem = Path(file_id).stem
+
+        name_a = f"{stem}_partA_pins_{uid}.stl"
+        name_b = f"{stem}_partB_sockets_{uid}.stl"
+        part_a.export(str(results_folder / name_a), file_type="stl")
+        part_b.export(str(results_folder / name_b), file_type="stl")
+        # Also mirror to upload folder so users can open either half directly in /viewer or /slicer
+        part_a.export(str(upload_folder / name_a), file_type="stl")
+        part_b.export(str(upload_folder / name_b), file_type="stl")
+
+        return (
+            jsonify(
+                {
+                    "success": True,
+                    "file_id": file_id,
+                    "split": summary,
+                    "part_a": {
+                        "file_id": name_a,
+                        "stl_url": f"/results/{name_a}",
+                        "viewer_url": f"/viewer?file={name_a}",
+                        "slicer_url": f"/slicer?file={name_a}",
+                    },
+                    "part_b": {
+                        "file_id": name_b,
+                        "stl_url": f"/results/{name_b}",
+                        "viewer_url": f"/viewer?file={name_b}",
+                        "slicer_url": f"/slicer?file={name_b}",
+                    },
+                }
+            ),
+            200,
+        )
+    except ValueError as exc:
+        return jsonify({"success": False, "error": str(exc)}), 400
+    except Exception as exc:
+        logger.exception("Connector split failed")
+        return jsonify({"success": False, "error": f"Connector split failed: {exc}"}), 500
+

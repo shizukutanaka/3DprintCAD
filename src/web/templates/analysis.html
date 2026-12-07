@@ -144,6 +144,57 @@
 </div>
 
 <div class="card card-custom mb-4">
+    <div class="card-header d-flex justify-content-between align-items-center">
+        <h3 class="h6 mb-0">3D Anisotropic FDM Strength &amp; Optimal Load-Orientation Optimizer</h3>
+        <span class="badge bg-warning text-dark">Tsai-Hill Interlayer Z-Bond</span>
+    </div>
+    <div class="card-body">
+        <form id="aniso-orient-form" class="row g-3 align-items-end">
+            <div class="col-md-3">
+                <label for="aniso-file" class="form-label small mb-1">3D Model (STL)</label>
+                <input class="form-control form-control-sm" type="file" id="aniso-file" name="file" accept=".stl" required>
+            </div>
+            <div class="col-md-2">
+                <label for="aniso-axis" class="form-label small mb-1">Load Axis</label>
+                <select class="form-select form-select-sm" id="aniso-axis" name="load_axis">
+                    <option value="x" selected>X Axis</option>
+                    <option value="y">Y Axis</option>
+                    <option value="z">Z Axis</option>
+                </select>
+            </div>
+            <div class="col-md-2">
+                <label for="aniso-mode" class="form-label small mb-1">Load Mode</label>
+                <select class="form-select form-select-sm" id="aniso-mode" name="load_mode">
+                    <option value="tension" selected>Tension</option>
+                    <option value="bending">Bending</option>
+                    <option value="compression">Compression</option>
+                </select>
+            </div>
+            <div class="col-md-2">
+                <label for="aniso-material" class="form-label small mb-1">Material</label>
+                <select class="form-select form-select-sm" id="aniso-material" name="material">
+                    <option value="pla" selected>PLA (S_z 44%)</option>
+                    <option value="petg">PETG (S_z 58%)</option>
+                    <option value="abs">ABS (S_z 50%)</option>
+                    <option value="asa">ASA (S_z 52%)</option>
+                    <option value="nylon">Nylon (S_z 58%)</option>
+                    <option value="pc">PC (S_z 46%)</option>
+                    <option value="tpu">TPU 95A (S_z 75%)</option>
+                </select>
+            </div>
+            <div class="col-md-1">
+                <label for="aniso-force" class="form-label small mb-1">Load (N)</label>
+                <input type="number" class="form-control form-control-sm" id="aniso-force" name="load_force_n" value="250" min="10" max="50000" step="10">
+            </div>
+            <div class="col-md-2 d-grid">
+                <button type="submit" class="btn btn-sm btn-primary-custom">Optimize Orientation</button>
+            </div>
+        </form>
+        <div id="aniso-results" class="mt-3"></div>
+    </div>
+</div>
+
+<div class="card card-custom mb-4">
     <div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">
         <h3 class="h6 mb-0">3D Simulation &amp; Stress Viewport</h3>
         <div class="d-flex align-items-center gap-3">
@@ -646,6 +697,74 @@
                         }
                     } else {
                         results.innerHTML = `<div class="alert alert-danger mb-0">TPMS lattice failed: ${data.error || 'Unknown error'}</div>`;
+                    }
+                } catch (err) {
+                    results.innerHTML = `<div class="alert alert-danger mb-0">Request error: ${err.message}</div>`;
+                }
+            });
+        }
+
+        const anisoForm = document.getElementById('aniso-orient-form');
+        if (anisoForm) {
+            anisoForm.addEventListener('submit', async (e) => {
+                e.preventDefault();
+                const fileInput = document.getElementById('aniso-file');
+                const results = document.getElementById('aniso-results');
+                if (!fileInput || !fileInput.files || !fileInput.files.length) {
+                    results.innerHTML = '<div class="alert alert-warning mb-0">Please select an STL file first.</div>';
+                    return;
+                }
+                const formData = new FormData();
+                formData.append('file', fileInput.files[0]);
+                formData.append('load_axis', document.getElementById('aniso-axis').value || 'x');
+                formData.append('load_mode', document.getElementById('aniso-mode').value || 'tension');
+                formData.append('material', document.getElementById('aniso-material').value || 'pla');
+                formData.append('load_force_n', document.getElementById('aniso-force').value || '250');
+
+                results.innerHTML = '<div class="alert alert-info mb-0">Evaluating 8 orthotropic FDM orientations...</div>';
+
+                try {
+                    const resp = await fetch('/api/simulation/anisotropic-orient', { method: 'POST', body: formData });
+                    const data = await resp.json();
+                    if (resp.ok && data.success) {
+                        const r = data.anisotropic;
+                        const best = r.best_orientation;
+                        const rows = r.candidates.slice(0, 6).map((c, idx) => `
+                            <tr class="${idx === 0 ? 'table-success fw-semibold' : ''}">
+                                <td>#${idx + 1} ${c.label}</td>
+                                <td>${c.effective_strength_mpa} MPa (${c.strength_ratio_pct}%)</td>
+                                <td>${c.safety_factor}x</td>
+                                <td>${c.overhang_area_pct}%</td>
+                                <td>${c.bed_contact_area_mm2} mm²</td>
+                                <td><span class="badge ${c.verdict === 'OPTIMAL' ? 'bg-success' : (c.verdict === 'GOOD' ? 'bg-info text-dark' : (c.verdict === 'WEAK_Z_BOND' ? 'bg-warning text-dark' : 'bg-danger'))}">${c.verdict}</span></td>
+                            </tr>
+                        `).join('');
+                        results.innerHTML = `
+                            <div class="alert alert-success mb-2">
+                                <strong>Best: ${best.label}</strong> · Strength <strong>${best.effective_strength_mpa} MPa</strong> (${best.strength_ratio_pct}% of S<sub>xy</sub>, SF ${best.safety_factor}x) ·
+                                <strong>+${r.strength_gain_vs_worst_pct}%</strong> vs weakest Z-pull orientation · Overhangs ${best.overhang_area_pct}%
+                                <br>
+                                <a href="${data.download_url}" class="btn btn-sm btn-outline-primary mt-2 me-2" download>Download Optimal STL</a>
+                                <a href="${data.slicer_url}" class="btn btn-sm btn-outline-secondary mt-2">Open in Slicer</a>
+                            </div>
+                            <div class="table-responsive">
+                                <table class="table table-sm table-bordered mb-0 small">
+                                    <thead><tr><th>Orientation</th><th>Effective Strength</th><th>Safety Factor</th><th>Overhangs</th><th>Bed Area</th><th>Verdict</th></tr></thead>
+                                    <tbody>${rows}</tbody>
+                                </table>
+                            </div>`;
+
+                        if (data.download_url) {
+                            new THREE.STLLoader().load(data.download_url, (geom) => {
+                                displayFeaGeometry(
+                                    geom,
+                                    `Optimal FDM Orientation: ${best.label} (${best.effective_strength_mpa} MPa, SF ${best.safety_factor}x)`,
+                                    false
+                                );
+                            });
+                        }
+                    } else {
+                        results.innerHTML = `<div class="alert alert-danger mb-0">Optimization failed: ${data.error || 'Unknown error'}</div>`;
                     }
                 } catch (err) {
                     results.innerHTML = `<div class="alert alert-danger mb-0">Request error: ${err.message}</div>`;

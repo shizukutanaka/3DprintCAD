@@ -365,6 +365,29 @@
                     </button>
                 </div>
                 <div id="thermalRiskStatus" class="small text-muted"></div>
+
+                <hr class="my-3">
+                <h6 class="small fw-semibold mb-2">SLA/Resin Hollow, Suction-Cup &amp; Drain Vent</h6>
+                <div class="row g-2 mb-2">
+                    <div class="col-4">
+                        <label for="resinWallInput" class="form-label small mb-0">Wall (mm)</label>
+                        <input type="number" min="1" max="10" step="0.5" value="2.5" class="form-control form-control-sm" id="resinWallInput">
+                    </div>
+                    <div class="col-4">
+                        <label for="resinDrainInput" class="form-label small mb-0">Drain Ø</label>
+                        <input type="number" min="2" max="15" step="0.5" value="5" class="form-control form-control-sm" id="resinDrainInput">
+                    </div>
+                    <div class="col-4">
+                        <label for="resinVentInput" class="form-label small mb-0">Vent Ø</label>
+                        <input type="number" min="1.5" max="10" step="0.5" value="2.5" class="form-control form-control-sm" id="resinVentInput">
+                    </div>
+                </div>
+                <div class="d-grid gap-1 mb-2">
+                    <button type="button" class="btn btn-outline-info btn-sm" id="resinDrainBtn">
+                        <i class="bi bi-droplet-half"></i> Hollow &amp; Vent for Resin
+                    </button>
+                </div>
+                <div id="resinDrainStatus" class="small text-muted"></div>
             </div>
         </div>
     </div>
@@ -1143,6 +1166,47 @@
         scene.add(thermalHotspotsGroup);
     }
 
+    async function runResinDrain() {
+        const statusEl = document.getElementById('resinDrainStatus');
+        const fileId = await ensureUploaded();
+        if (!fileId) {
+            statusEl.innerHTML = '<span class="text-warning">Load an STL file first.</span>';
+            return;
+        }
+        const wall_thickness_mm = parseFloat(document.getElementById('resinWallInput').value || '2.5');
+        const drain_diameter_mm = parseFloat(document.getElementById('resinDrainInput').value || '5');
+        const vent_diameter_mm = parseFloat(document.getElementById('resinVentInput').value || '2.5');
+        statusEl.textContent = 'Hollowing shell, analyzing Z-layer suction cups & punching drain/vent holes...';
+        try {
+            const resp = await axios.post(`/api/slicer/resin-drain/${fileId}`, {
+                wall_thickness_mm,
+                drain_diameter_mm,
+                vent_diameter_mm,
+                plug_clearance_mm: 0.15,
+                resolution: 52
+            });
+            const d = resp.data;
+            const r = d.resin_drain;
+            currentFileId = d.file_id;
+            const b = r.suction_before;
+            const a = r.suction_after;
+            const badgeClass = a.risk_level === 'SAFE' ? 'bg-success' : (a.risk_level === 'MODERATE' ? 'bg-warning text-dark' : 'bg-danger');
+            statusEl.innerHTML = `<span class="badge ${badgeClass} me-1">${b.risk_level} → ${a.risk_level}</span>`
+                + `Suction layers: <strong>${b.suction_layers} → ${a.suction_layers}</strong> · `
+                + `Resin saved: <strong>${r.resin_saved_ml} mL (${r.resin_saved_pct}%)</strong> · `
+                + `Trapped: ${b.trapped_volume_ml} → ${a.trapped_volume_ml} mL<br>`
+                + `<a href="${d.stl_url}" download>Download Vented Shell STL</a> · `
+                + `<a href="${d.plug_stl_url}" download>Download Flush Plug (Ø${r.plug_diameter_mm} mm)</a>`;
+            new THREE.STLLoader().load(d.stl_url, (geom) => {
+                clearSplitPreview();
+                clearThermalHotspots();
+                displaySTLGeometry(geom, `Vented Resin Shell (${r.resin_saved_pct}% saved)`);
+            });
+        } catch (err) {
+            statusEl.innerHTML = `<span class="text-danger">${err?.response?.data?.error || err.message}</span>`;
+        }
+    }
+
     async function runThermalRisk() {
         const statusEl = document.getElementById('thermalRiskStatus');
         if (!currentFile && !currentFileId) {
@@ -1254,6 +1318,8 @@
             if (thEl) thEl.textContent = '';
             const spEl = document.getElementById('splitStatus');
             if (spEl) spEl.textContent = '';
+            const rdEl = document.getElementById('resinDrainStatus');
+            if (rdEl) rdEl.textContent = '';
             const buffer = await file.arrayBuffer();
             const geometry = new THREE.STLLoader().parse(buffer);
             displaySTLGeometry(geometry, file.name);
@@ -1264,6 +1330,7 @@
         document.getElementById('autoNestBtn').addEventListener('click', runAutoNest);
         document.getElementById('splitModelBtn').addEventListener('click', runSplitModel);
         document.getElementById('thermalRiskBtn').addEventListener('click', runThermalRisk);
+        document.getElementById('resinDrainBtn').addEventListener('click', runResinDrain);
         document.getElementById('toggleSupportsBtn').addEventListener('click', () => {
             if (!supportMesh) return;
             supportMesh.visible = !supportMesh.visible;

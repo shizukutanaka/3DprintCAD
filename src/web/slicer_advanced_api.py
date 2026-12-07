@@ -281,3 +281,64 @@ def split_connectors_endpoint(file_id: str):
         logger.exception("Connector split failed")
         return jsonify({"success": False, "error": f"Connector split failed: {exc}"}), 500
 
+
+@slicer_advanced_bp.route("/slicer/resin-drain/<file_id>", methods=["POST"])
+def resin_drain_vent_endpoint(file_id: str):
+    """Hollow a mesh for SLA/MSLA resin printing, detect/eliminate suction cups, and punch drain/vent holes."""
+    mesh_path = _resolve_upload_path(file_id)
+    if not mesh_path:
+        return jsonify({"success": False, "error": "File not found"}), 404
+
+    data = request.get_json(silent=True) or {}
+    try:
+        from ..core.analysis.resin_drain_vent_sdf import hollow_and_vent_for_resin
+
+        wall_thickness_mm = float(data.get("wall_thickness_mm", 2.5))
+        drain_diameter_mm = float(data.get("drain_diameter_mm", 5.0))
+        vent_diameter_mm = float(data.get("vent_diameter_mm", 2.5))
+        plug_clearance_mm = float(data.get("plug_clearance_mm", 0.15))
+        resolution = int(data.get("resolution", 52))
+
+        mesh = load_mesh(mesh_path)
+        shell_mesh, plug_mesh, summary = hollow_and_vent_for_resin(
+            mesh,
+            wall_thickness_mm=wall_thickness_mm,
+            drain_diameter_mm=drain_diameter_mm,
+            vent_diameter_mm=vent_diameter_mm,
+            plug_clearance_mm=plug_clearance_mm,
+            resolution=resolution,
+        )
+
+        upload_folder = Path(current_app.config["UPLOAD_FOLDER"])
+        results_folder = Path(current_app.config.get("RESULTS_FOLDER", upload_folder))
+        results_folder.mkdir(parents=True, exist_ok=True)
+        uid = uuid.uuid4().hex[:8]
+        stem = Path(file_id).stem
+
+        shell_name = f"{stem}_resin_vented_{uid}.stl"
+        plug_name = f"{stem}_drain_plug_{uid}.stl"
+        shell_mesh.export(str(results_folder / shell_name), file_type="stl")
+        shell_mesh.export(str(upload_folder / shell_name), file_type="stl")
+        plug_mesh.export(str(results_folder / plug_name), file_type="stl")
+        plug_mesh.export(str(upload_folder / plug_name), file_type="stl")
+
+        return (
+            jsonify(
+                {
+                    "success": True,
+                    "file_id": shell_name,
+                    "stl_url": f"/results/{shell_name}",
+                    "plug_stl_url": f"/results/{plug_name}",
+                    "viewer_url": f"/viewer?file={shell_name}",
+                    "resin_drain": summary,
+                }
+            ),
+            200,
+        )
+    except ValueError as exc:
+        return jsonify({"success": False, "error": str(exc)}), 400
+    except Exception as exc:
+        logger.exception("Resin hollow/drain generation failed")
+        return jsonify({"success": False, "error": f"Resin hollow/drain failed: {exc}"}), 500
+
+

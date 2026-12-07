@@ -730,3 +730,88 @@ def simulation_anisotropic_orient_endpoint():
         logger.exception("Anisotropic orientation optimization failed")
         return jsonify({"success": False, "error": f"Anisotropic optimization failed: {exc}"}), 500
 
+
+@materials_workflow_bp.route("/simulation/mold-generator", methods=["POST"])
+def simulation_mold_generator_endpoint():
+    """Generate a watertight two-part silicone/resin casting mold (Half A + Half B) via SDF."""
+    from ..core.analysis.mold_generator_sdf import generate_two_part_mold
+
+    upload_folder = Path(current_app.config["UPLOAD_FOLDER"])
+    results_folder = Path(current_app.config.get("RESULTS_FOLDER", upload_folder))
+    results_folder.mkdir(parents=True, exist_ok=True)
+
+    try:
+        mesh = None
+        if "file" in request.files and request.files["file"] and request.files["file"].filename:
+            f = request.files["file"]
+            parting_axis = (request.form.get("parting_axis") or "z").strip().lower()
+            wall_thickness_mm = float(request.form.get("wall_thickness_mm") or 8.0)
+            sprue_diameter_mm = float(request.form.get("sprue_diameter_mm") or 8.0)
+            vent_diameter_mm = float(request.form.get("vent_diameter_mm") or 2.5)
+            key_clearance_mm = float(request.form.get("key_clearance_mm") or 0.25)
+            shrinkage_pct = float(request.form.get("shrinkage_pct") or 0.0)
+            resolution = int(request.form.get("resolution") or 52)
+            raw = f.read()
+            suffix = Path(f.filename).suffix.lstrip(".").lower() or "stl"
+            mesh = trimesh.load(io.BytesIO(raw), file_type=suffix)
+            if isinstance(mesh, trimesh.Scene):
+                mesh = mesh.dump(concatenate=True)
+        else:
+            payload = request.get_json(silent=True) or {}
+            file_id = str(payload.get("file_id") or "").strip()
+            parting_axis = str(payload.get("parting_axis") or "z").strip().lower()
+            wall_thickness_mm = float(payload.get("wall_thickness_mm") or 8.0)
+            sprue_diameter_mm = float(payload.get("sprue_diameter_mm") or 8.0)
+            vent_diameter_mm = float(payload.get("vent_diameter_mm") or 2.5)
+            key_clearance_mm = float(payload.get("key_clearance_mm") or 0.25)
+            shrinkage_pct = float(payload.get("shrinkage_pct") or 0.0)
+            resolution = int(payload.get("resolution") or 52)
+            if not file_id:
+                return jsonify({"success": False, "error": "file or file_id is required"}), 400
+            mesh_path = _resolve_upload_for_postprocess(file_id)
+            if not mesh_path:
+                return jsonify({"success": False, "error": "File not found"}), 404
+            mesh = load_mesh(mesh_path)
+
+        half_a, half_b, summary = generate_two_part_mold(
+            mesh,
+            parting_axis=parting_axis,
+            wall_thickness_mm=wall_thickness_mm,
+            sprue_diameter_mm=sprue_diameter_mm,
+            vent_diameter_mm=vent_diameter_mm,
+            key_clearance_mm=key_clearance_mm,
+            shrinkage_pct=shrinkage_pct,
+            resolution=resolution,
+        )
+
+        id_a = str(uuid.uuid4())
+        id_b = str(uuid.uuid4())
+        name_a = f"{id_a}_mold_half_a.stl"
+        name_b = f"{id_b}_mold_half_b.stl"
+        half_a.export(str(results_folder / name_a))
+        half_a.export(str(upload_folder / name_a))
+        half_b.export(str(results_folder / name_b))
+        half_b.export(str(upload_folder / name_b))
+
+        return (
+            jsonify(
+                {
+                    "success": True,
+                    "half_a_file_id": id_a,
+                    "half_b_file_id": id_b,
+                    "half_a_url": f"/results/{name_a}",
+                    "half_b_url": f"/results/{name_b}",
+                    "half_a_slicer_url": f"/slicer?file={id_a}",
+                    "half_b_slicer_url": f"/slicer?file={id_b}",
+                    "mold": summary,
+                }
+            ),
+            200,
+        )
+    except ValueError as exc:
+        return jsonify({"success": False, "error": str(exc)}), 400
+    except Exception as exc:
+        logger.exception("Two-part mold generation failed")
+        return jsonify({"success": False, "error": f"Mold generation failed: {exc}"}), 500
+
+

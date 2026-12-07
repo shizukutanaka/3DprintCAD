@@ -995,7 +995,7 @@
             });
             splitPreviewGroup = null;
         }
-        if (currentMesh) currentMesh.visible = true;
+        if (mesh) mesh.visible = true;
     }
 
     async function renderExplodedSplitPreview(urlA, urlB, axis, pinLenMm) {
@@ -1047,7 +1047,7 @@
         splitPreviewGroup.add(meshA);
         splitPreviewGroup.add(meshB);
         scene.add(splitPreviewGroup);
-        if (currentMesh) currentMesh.visible = false;
+        if (mesh) mesh.visible = false;
     }
 
     async function runSplitModel() {

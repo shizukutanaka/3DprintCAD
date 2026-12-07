@@ -1759,3 +1759,65 @@ def mesh_compare_endpoint(file_id):
     except Exception as e:
         logger.exception("Mesh deviation comparison error")
         return jsonify({"error": f"Mesh comparison failed: {e}"}), 500
+
+
+@api_bp.route("/mesh/emboss/<file_id>", methods=["POST"])
+def mesh_emboss_endpoint(file_id):
+    """Emboss (raise) or deboss (engrave) watertight 3D text onto a mesh face via SDF."""
+    try:
+        file_path = _resolve_uploaded_file(file_id)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except FileNotFoundError:
+        return jsonify({"error": "File not found"}), 404
+
+    upload_folder = Path(current_app.config["UPLOAD_FOLDER"])
+    results_folder = Path(current_app.config.get("RESULTS_FOLDER", upload_folder))
+    results_folder.mkdir(parents=True, exist_ok=True)
+    data = request.get_json(silent=True) or {}
+
+    try:
+        from ..core.analysis.text_emboss_sdf import emboss_text_on_mesh
+
+        text = str(data.get("text", "CAD 3D"))
+        mode = str(data.get("mode", "emboss")).strip().lower()
+        face = str(data.get("face", "top_z")).strip().lower()
+        depth_mm = float(data.get("depth_mm", 1.5))
+        font_size_mm = float(data.get("font_size_mm", 8.0))
+        resolution = int(data.get("resolution", 56))
+
+        mesh = load_mesh(file_path)
+        result_mesh, summary = emboss_text_on_mesh(
+            mesh,
+            text=text,
+            mode=mode,
+            face=face,
+            depth_mm=depth_mm,
+            font_size_mm=font_size_mm,
+            resolution=resolution,
+        )
+
+        new_file_id = str(uuid.uuid4())
+        out_name = f"{new_file_id}_{summary['mode']}.stl"
+        result_mesh.export(str(results_folder / out_name), file_type="stl")
+        result_mesh.export(str(upload_folder / out_name), file_type="stl")
+
+        return (
+            jsonify(
+                {
+                    "success": True,
+                    "file_id": new_file_id,
+                    "stl_url": f"/results/{out_name}",
+                    "viewer_url": f"/viewer?file={new_file_id}",
+                    "slicer_url": f"/slicer?file={new_file_id}",
+                    "emboss": summary,
+                }
+            ),
+            200,
+        )
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except Exception as e:
+        logger.exception("Mesh text emboss/deboss error")
+        return jsonify({"error": f"Text emboss failed: {e}"}), 500
+

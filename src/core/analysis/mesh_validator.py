@@ -765,17 +765,33 @@ def _has_self_intersections(mesh: trimesh.Trimesh) -> bool:
         lengths = lengths[nonzero]
         directions = directions / lengths[:, None]
 
-        intersector = RayMeshIntersector(mesh)
-        locations, index_ray, _index_tri = intersector.intersects_location(
-            starts, directions, multiple_hits=True
-        )
-        if len(locations) == 0:
-            return False
+        # Bound memory and runtime on high-poly meshes (e.g. 50k+ face SDF/CAD STLs):
+        # casting tens of thousands of coplanar edges at once through pure-NumPy
+        # RayMeshIntersector can allocate tens of GB of candidate pairs.
+        max_edges = 2000
+        if len(starts) > max_edges:
+            idx = np.linspace(0, len(starts) - 1, max_edges, dtype=int)
+            starts = starts[idx]
+            directions = directions[idx]
+            lengths = lengths[idx]
 
-        distances = np.linalg.norm(locations - starts[index_ray], axis=1)
+        intersector = RayMeshIntersector(mesh)
         epsilon = 1e-6
-        interior = (distances > epsilon) & (distances < lengths[index_ray] - epsilon)
-        return bool(np.any(interior))
+        batch_size = 250
+        for i in range(0, len(starts), batch_size):
+            b_starts = starts[i : i + batch_size]
+            b_dirs = directions[i : i + batch_size]
+            b_lens = lengths[i : i + batch_size]
+            locations, index_ray, _index_tri = intersector.intersects_location(
+                b_starts, b_dirs, multiple_hits=True
+            )
+            if len(locations) == 0:
+                continue
+            distances = np.linalg.norm(locations - b_starts[index_ray], axis=1)
+            interior = (distances > epsilon) & (distances < b_lens[index_ray] - epsilon)
+            if bool(np.any(interior)):
+                return True
+        return False
     except BaseException:
         return False
 

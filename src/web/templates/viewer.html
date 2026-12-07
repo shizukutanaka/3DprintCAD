@@ -411,6 +411,61 @@
                         </div>
                     </div>
                 </div>
+                <div class="row g-3 mt-1">
+                    <div class="col-12">
+                        <div class="p-3 border rounded bg-light">
+                            <h6 class="mb-2">3D Fastener, Helical ISO Thread &amp; Heat-Set Insert (Watertight SDF)</h6>
+                            <div class="row g-2 align-items-end mb-2">
+                                <div class="col-md-3">
+                                    <label for="fastenerTypeSelect" class="form-label small mb-1">Feature</label>
+                                    <select class="form-select form-select-sm" id="fastenerTypeSelect">
+                                        <option value="heat_set_insert" selected>Heat-Set Insert Boss</option>
+                                        <option value="counterbore">SHCS Counterbore Hole</option>
+                                        <option value="internal_thread">Internal ISO Thread</option>
+                                        <option value="external_stud">External Threaded Stud</option>
+                                    </select>
+                                </div>
+                                <div class="col-md-1">
+                                    <label for="fastenerSizeSelect" class="form-label small mb-1">Size</label>
+                                    <select class="form-select form-select-sm" id="fastenerSizeSelect">
+                                        <option value="M3">M3</option>
+                                        <option value="M4">M4</option>
+                                        <option value="M5">M5</option>
+                                        <option value="M6" selected>M6</option>
+                                        <option value="M8">M8</option>
+                                        <option value="M10">M10</option>
+                                        <option value="M12">M12</option>
+                                    </select>
+                                </div>
+                                <div class="col-md-2">
+                                    <label for="fastenerFaceSelect" class="form-label small mb-1">Face</label>
+                                    <select class="form-select form-select-sm" id="fastenerFaceSelect">
+                                        <option value="top_z" selected>Top (+Z)</option>
+                                        <option value="bottom_z">Bottom (-Z)</option>
+                                        <option value="front_y">Front (-Y)</option>
+                                        <option value="back_y">Back (+Y)</option>
+                                    </select>
+                                </div>
+                                <div class="col-md-1">
+                                    <label for="fastenerDepthInput" class="form-label small mb-1">Depth</label>
+                                    <input type="number" class="form-control form-control-sm" id="fastenerDepthInput" value="10" min="2" max="60" step="1">
+                                </div>
+                                <div class="col-md-1">
+                                    <label for="fastenerBossInput" class="form-label small mb-1">Boss</label>
+                                    <input type="number" class="form-control form-control-sm" id="fastenerBossInput" value="2.5" min="0" max="25" step="0.5">
+                                </div>
+                                <div class="col-md-2">
+                                    <label for="fastenerClearanceInput" class="form-label small mb-1">Clearance (mm)</label>
+                                    <input type="number" class="form-control form-control-sm" id="fastenerClearanceInput" value="0.20" min="0" max="1" step="0.05">
+                                </div>
+                                <div class="col-md-2 d-grid">
+                                    <button type="button" class="btn btn-sm btn-primary-custom" id="applyFastenerBtn">Apply Fastener</button>
+                                </div>
+                            </div>
+                            <div id="fastenerStatus" class="small text-muted">Adds clearance-compensated heat-set insert bosses, DIN 912 counterbores, or helical ISO 60° threads as a watertight STL.</div>
+                        </div>
+                    </div>
+                </div>
             </div>
         </div>
 {% endblock %}
@@ -781,6 +836,8 @@
         if (diffStatusEl) diffStatusEl.textContent = 'Computes Hausdorff, RMS, P95, and 3D deviation heatmap against the initially loaded STL.';
         const embossStatusEl = document.getElementById('embossStatus');
         if (embossStatusEl) embossStatusEl.textContent = 'Projects raised or engraved engineering text onto any face as a watertight STL.';
+        const fastenerStatusEl = document.getElementById('fastenerStatus');
+        if (fastenerStatusEl) fastenerStatusEl.textContent = 'Adds clearance-compensated heat-set insert bosses, DIN 912 counterbores, or helical ISO 60° threads as a watertight STL.';
         const loader = new THREE.STLLoader();
         const buffer = await file.arrayBuffer();
         const geometry = loader.parse(buffer);
@@ -1087,6 +1144,40 @@
         }
     }
 
+    async function applyViewerFastener() {
+        const statusEl = document.getElementById('fastenerStatus');
+        if (!currentViewerFileId) {
+            statusEl.innerHTML = '<span class="text-warning">Open an STL file first.</span>';
+            return;
+        }
+        const feature_type = document.getElementById('fastenerTypeSelect').value || 'heat_set_insert';
+        const metric_size = document.getElementById('fastenerSizeSelect').value || 'M6';
+        const face = document.getElementById('fastenerFaceSelect').value || 'top_z';
+        const depth_mm = parseFloat(document.getElementById('fastenerDepthInput').value || '10');
+        const boss_height_mm = parseFloat(document.getElementById('fastenerBossInput').value || '2.5');
+        const clearance_mm = parseFloat(document.getElementById('fastenerClearanceInput').value || '0.20');
+        statusEl.textContent = `Generating watertight ${metric_size} ${feature_type} on ${face}...`;
+        try {
+            const resp = await axios.post(`/api/mesh/fastener/${currentViewerFileId}`, {
+                feature_type,
+                metric_size,
+                face,
+                depth_mm,
+                boss_height_mm,
+                clearance_mm,
+                resolution: 60
+            });
+            const d = resp.data;
+            const f = d.fastener;
+            currentViewerFileId = d.file_id;
+            const wtBadge = f.is_watertight ? 'watertight' : 'open';
+            statusEl.innerHTML = `${f.metric_size} ${f.feature_type} on ${f.face} (${f.faces.toLocaleString()} faces, ${wtBadge}, vol Δ ${f.volume_delta_pct}%, pitch ${f.thread_pitch_mm} mm, clr ${f.clearance_mm} mm) · <a href="${d.stl_url}" download>Download STL</a>`;
+            loadSTLFromUrl(d.stl_url, `${f.metric_size} ${f.feature_type}`, d.file_id);
+        } catch (err) {
+            statusEl.innerHTML = `<span class="text-danger">${err?.response?.data?.error || err.message}</span>`;
+        }
+    }
+
     function applyDeviationHeatmap(faceDevs, toleranceMm) {
         if (!mesh || !mesh.geometry || !Array.isArray(faceDevs)) return;
         let geom = mesh.geometry;
@@ -1382,6 +1473,7 @@
         document.getElementById('applyBooleanBtn').addEventListener('click', applyViewerBoolean);
         document.getElementById('applyMeshDiffBtn').addEventListener('click', applyViewerMeshDiff);
         document.getElementById('applyEmbossBtn').addEventListener('click', applyViewerEmboss);
+        document.getElementById('applyFastenerBtn').addEventListener('click', applyViewerFastener);
         document.getElementById('measureToggleBtn').addEventListener('click', toggleMeasureMode);
         document.getElementById('measureClearBtn').addEventListener('click', clearMeasurements);
         renderer.domElement.addEventListener('click', onViewportMeasureClick);

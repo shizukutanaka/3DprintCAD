@@ -1821,3 +1821,71 @@ def mesh_emboss_endpoint(file_id):
         logger.exception("Mesh text emboss/deboss error")
         return jsonify({"error": f"Text emboss failed: {e}"}), 500
 
+
+@api_bp.route("/mesh/fastener/<file_id>", methods=["POST"])
+def mesh_fastener_endpoint(file_id):
+    """Add watertight 3D fastener features (heat-set insert boss, counterbore, ISO helical thread) via SDF."""
+    try:
+        file_path = _resolve_uploaded_file(file_id)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except FileNotFoundError:
+        return jsonify({"error": "File not found"}), 404
+
+    upload_folder = Path(current_app.config["UPLOAD_FOLDER"])
+    results_folder = Path(current_app.config.get("RESULTS_FOLDER", upload_folder))
+    results_folder.mkdir(parents=True, exist_ok=True)
+    data = request.get_json(silent=True) or {}
+
+    try:
+        from ..core.analysis.fastener_thread_sdf import add_fastener_to_mesh
+
+        feature_type = str(data.get("feature_type", "heat_set_insert")).strip().lower()
+        metric_size = str(data.get("metric_size", "M6")).strip().upper()
+        face = str(data.get("face", "top_z")).strip().lower()
+        depth_mm = float(data.get("depth_mm", 10.0))
+        boss_height_mm = float(data.get("boss_height_mm", 2.5))
+        clearance_mm = float(data.get("clearance_mm", 0.20))
+        offset_u_mm = float(data.get("offset_u_mm", 0.0))
+        offset_v_mm = float(data.get("offset_v_mm", 0.0))
+        resolution = int(data.get("resolution", 60))
+
+        mesh = load_mesh(file_path)
+        result_mesh, summary = add_fastener_to_mesh(
+            mesh,
+            feature_type=feature_type,
+            metric_size=metric_size,
+            face=face,
+            depth_mm=depth_mm,
+            boss_height_mm=boss_height_mm,
+            clearance_mm=clearance_mm,
+            offset_u_mm=offset_u_mm,
+            offset_v_mm=offset_v_mm,
+            resolution=resolution,
+        )
+
+        new_file_id = str(uuid.uuid4())
+        out_name = f"{new_file_id}_{summary['feature_type']}_{summary['metric_size']}.stl"
+        result_mesh.export(str(results_folder / out_name), file_type="stl")
+        result_mesh.export(str(upload_folder / out_name), file_type="stl")
+
+        return (
+            jsonify(
+                {
+                    "success": True,
+                    "file_id": new_file_id,
+                    "stl_url": f"/results/{out_name}",
+                    "viewer_url": f"/viewer?file={new_file_id}",
+                    "slicer_url": f"/slicer?file={new_file_id}",
+                    "fastener": summary,
+                }
+            ),
+            200,
+        )
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except Exception as e:
+        logger.exception("Mesh fastener/thread SDF error")
+        return jsonify({"error": f"Fastener generation failed: {e}"}), 500
+
+

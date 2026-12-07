@@ -492,6 +492,50 @@
                             <div id="tolerancePrepStatus" class="small text-muted">Rounds sharp 90° edges via 3D morphological opening, bevels the bottom contact perimeter at 45°, and compensates XY fit tolerances.</div>
                         </div>
                     </div>
+
+                    <div class="card card-custom mt-3">
+                        <div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">
+                            <h5 class="mb-0"><i class="bi bi-wrench-adjustable-circle"></i> 3D Mounting Flange, Wall Bracket &amp; Cradle Jig (SDF)</h5>
+                            <span class="badge bg-info text-dark">Countersunk Bolts + 45° Gussets</span>
+                        </div>
+                        <div class="card-body">
+                            <div class="row g-2 align-items-end mb-2">
+                                <div class="col-md-3">
+                                    <label for="mountTypeSelect" class="form-label small mb-1">Mount Type</label>
+                                    <select class="form-select form-select-sm" id="mountTypeSelect">
+                                        <option value="bottom_flange" selected>Bottom Bolt Flange</option>
+                                        <option value="wall_bracket">Wall-Mount Bracket + Gussets</option>
+                                        <option value="cradle_stand">Conformal Holding Cradle Jig</option>
+                                    </select>
+                                </div>
+                                <div class="col-md-2">
+                                    <label for="mountBoltSizeSelect" class="form-label small mb-1">Bolt Size</label>
+                                    <select class="form-select form-select-sm" id="mountBoltSizeSelect">
+                                        <option value="M3">M3 (3.4 mm)</option>
+                                        <option value="M4" selected>M4 (4.5 mm)</option>
+                                        <option value="M5">M5 (5.5 mm)</option>
+                                        <option value="M6">M6 (6.6 mm)</option>
+                                    </select>
+                                </div>
+                                <div class="col-md-2">
+                                    <label for="mountThicknessInput" class="form-label small mb-1">Thickness (mm)</label>
+                                    <input type="number" class="form-control form-control-sm" id="mountThicknessInput" value="4.0" min="2" max="15" step="0.5">
+                                </div>
+                                <div class="col-md-2">
+                                    <label for="mountMarginInput" class="form-label small mb-1">Margin (mm)</label>
+                                    <input type="number" class="form-control form-control-sm" id="mountMarginInput" value="10.0" min="5" max="25" step="1.0">
+                                </div>
+                                <div class="col-md-3 d-grid">
+                                    <button type="button" class="btn btn-sm btn-primary-custom" id="applyMountBracketBtn">Generate Mounting Bracket</button>
+                                </div>
+                            </div>
+                            <div class="form-check form-check-inline mb-2">
+                                <input class="form-check-input" type="checkbox" id="mountGussetsCheck" checked>
+                                <label class="form-check-label small" for="mountGussetsCheck">Add 45° structural reinforcement gussets</label>
+                            </div>
+                            <div id="mountBracketStatus" class="small text-muted">Synthesizes a watertight bottom bolt flange, rear wall-mount bracket with 45° gussets, or conformal drop-in holding cradle jig.</div>
+                        </div>
+                    </div>
                 </div>
             </div>
         </div>
@@ -867,6 +911,8 @@
         if (fastenerStatusEl) fastenerStatusEl.textContent = 'Adds clearance-compensated heat-set insert bosses, DIN 912 counterbores, or helical ISO 60° threads as a watertight STL.';
         const tolStatusEl = document.getElementById('tolerancePrepStatus');
         if (tolStatusEl) tolStatusEl.textContent = 'Rounds sharp 90° edges via 3D morphological opening, bevels the bottom contact perimeter at 45°, and compensates XY fit tolerances.';
+        const mountStatusEl = document.getElementById('mountBracketStatus');
+        if (mountStatusEl) mountStatusEl.textContent = 'Synthesizes a watertight bottom bolt flange, rear wall-mount bracket with 45° gussets, or conformal drop-in holding cradle jig.';
         const loader = new THREE.STLLoader();
         const buffer = await file.arrayBuffer();
         const geometry = loader.parse(buffer);
@@ -1205,6 +1251,44 @@
         }
     }
 
+    async function applyViewerMountingBracket() {
+        const statusEl = document.getElementById('mountBracketStatus');
+        if (!currentViewerFileId) {
+            statusEl.innerHTML = '<span class="text-warning">Open an STL file first.</span>';
+            return;
+        }
+        const mount_type = document.getElementById('mountTypeSelect').value || 'bottom_flange';
+        const bolt_size = document.getElementById('mountBoltSizeSelect').value || 'M4';
+        const flange_thickness_mm = parseFloat(document.getElementById('mountThicknessInput').value || '4.0');
+        const flange_margin_mm = parseFloat(document.getElementById('mountMarginInput').value || '10.0');
+        const add_gussets = document.getElementById('mountGussetsCheck').checked;
+
+        statusEl.textContent = `Generating watertight ${mount_type} (${bolt_size}, ${flange_thickness_mm} mm thick, ${flange_margin_mm} mm margin)...`;
+        try {
+            const resp = await axios.post(`/api/mesh/mounting-bracket/${currentViewerFileId}`, {
+                mount_type,
+                bolt_size,
+                flange_thickness_mm,
+                flange_margin_mm,
+                bolt_count: 4,
+                add_gussets,
+                clearance_mm: 0.35,
+                resolution: 56
+            });
+            const d = resp.data;
+            const m = d.mounting_bracket;
+            currentViewerFileId = d.file_id;
+            const wtBadge = m.is_watertight ? 'watertight' : 'open';
+            statusEl.innerHTML = `<span class="text-success fw-semibold">Mounting Bracket Ready</span> · `
+                + `${m.mount_type} · ${m.bolt_count}× ${m.bolt_size} (Ø${m.bolt_hole_diameter_mm} mm) · ${m.gusset_count} gussets · `
+                + `Extents ${m.extents_mm.join(' × ')} mm · ~${m.estimated_pla_g} g PLA · ${m.faces.toLocaleString()} faces (${wtBadge}) · `
+                + `<a href="${d.stl_url}" download>Download STL</a> · <a href="${d.slicer_url}">Open in Slicer</a>`;
+            loadSTLFromUrl(d.stl_url, `Mounting Bracket (${m.mount_type}, ${wtBadge})`, d.file_id);
+        } catch (err) {
+            statusEl.innerHTML = `<span class="text-danger">${err?.response?.data?.error || err.message}</span>`;
+        }
+    }
+
     async function applyViewerFastener() {
         const statusEl = document.getElementById('fastenerStatus');
         if (!currentViewerFileId) {
@@ -1536,6 +1620,7 @@
         document.getElementById('applyEmbossBtn').addEventListener('click', applyViewerEmboss);
         document.getElementById('applyFastenerBtn').addEventListener('click', applyViewerFastener);
         document.getElementById('applyTolerancePrepBtn').addEventListener('click', applyViewerTolerancePrep);
+        document.getElementById('applyMountBracketBtn').addEventListener('click', applyViewerMountingBracket);
         document.getElementById('measureToggleBtn').addEventListener('click', toggleMeasureMode);
         document.getElementById('measureClearBtn').addEventListener('click', clearMeasurements);
         renderer.domElement.addEventListener('click', onViewportMeasureClick);

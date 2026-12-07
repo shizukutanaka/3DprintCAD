@@ -465,6 +465,33 @@
                             <div id="fastenerStatus" class="small text-muted">Adds clearance-compensated heat-set insert bosses, DIN 912 counterbores, or helical ISO 60° threads as a watertight STL.</div>
                         </div>
                     </div>
+
+                    <div class="card card-custom mt-3">
+                        <div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">
+                            <h5 class="mb-0"><i class="bi bi-bounding-box-circles"></i> 3D Fillet, Elephant's-Foot Chamfer &amp; XY Tolerance Prep (SDF)</h5>
+                            <span class="badge bg-info text-dark">Stress-Relief Rounding + 45° Bed Bevel</span>
+                        </div>
+                        <div class="card-body">
+                            <div class="row g-2 align-items-end mb-2">
+                                <div class="col-md-3">
+                                    <label for="tolFilletInput" class="form-label small mb-1">Edge Fillet R (mm)</label>
+                                    <input type="number" class="form-control form-control-sm" id="tolFilletInput" value="1.5" min="0" max="8" step="0.5">
+                                </div>
+                                <div class="col-md-3">
+                                    <label for="tolChamferInput" class="form-label small mb-1">Elephant's-Foot Chamfer (mm)</label>
+                                    <input type="number" class="form-control form-control-sm" id="tolChamferInput" value="0.8" min="0" max="4" step="0.2">
+                                </div>
+                                <div class="col-md-3">
+                                    <label for="tolXyOffsetInput" class="form-label small mb-1">XY Contour Offset (mm)</label>
+                                    <input type="number" class="form-control form-control-sm" id="tolXyOffsetInput" value="0.0" min="-1.5" max="1.5" step="0.05">
+                                </div>
+                                <div class="col-md-3 d-grid">
+                                    <button type="button" class="btn btn-sm btn-primary-custom" id="applyTolerancePrepBtn">Apply Print-Tolerance Prep</button>
+                                </div>
+                            </div>
+                            <div id="tolerancePrepStatus" class="small text-muted">Rounds sharp 90° edges via 3D morphological opening, bevels the bottom contact perimeter at 45°, and compensates XY fit tolerances.</div>
+                        </div>
+                    </div>
                 </div>
             </div>
         </div>
@@ -838,6 +865,8 @@
         if (embossStatusEl) embossStatusEl.textContent = 'Projects raised or engraved engineering text onto any face as a watertight STL.';
         const fastenerStatusEl = document.getElementById('fastenerStatus');
         if (fastenerStatusEl) fastenerStatusEl.textContent = 'Adds clearance-compensated heat-set insert bosses, DIN 912 counterbores, or helical ISO 60° threads as a watertight STL.';
+        const tolStatusEl = document.getElementById('tolerancePrepStatus');
+        if (tolStatusEl) tolStatusEl.textContent = 'Rounds sharp 90° edges via 3D morphological opening, bevels the bottom contact perimeter at 45°, and compensates XY fit tolerances.';
         const loader = new THREE.STLLoader();
         const buffer = await file.arrayBuffer();
         const geometry = loader.parse(buffer);
@@ -1139,6 +1168,38 @@
             const wtBadge = e.is_watertight ? 'watertight' : 'open';
             statusEl.innerHTML = `${e.mode} "${e.text}" on ${e.face} (${e.faces.toLocaleString()} faces, ${wtBadge}, vol Δ ${e.volume_delta_pct}%, depth ${e.depth_mm} mm) · <a href="${d.stl_url}" download>Download STL</a>`;
             loadSTLFromUrl(d.stl_url, `${e.mode} "${e.text}"`, d.file_id);
+        } catch (err) {
+            statusEl.innerHTML = `<span class="text-danger">${err?.response?.data?.error || err.message}</span>`;
+        }
+    }
+
+    async function applyViewerTolerancePrep() {
+        const statusEl = document.getElementById('tolerancePrepStatus');
+        if (!currentViewerFileId) {
+            statusEl.innerHTML = '<span class="text-warning">Open an STL file first.</span>';
+            return;
+        }
+        const fillet_radius_mm = parseFloat(document.getElementById('tolFilletInput').value || '1.5');
+        const elephant_foot_chamfer_mm = parseFloat(document.getElementById('tolChamferInput').value || '0.8');
+        const xy_offset_mm = parseFloat(document.getElementById('tolXyOffsetInput').value || '0.0');
+
+        statusEl.textContent = `Applying 3D fillet (R=${fillet_radius_mm} mm), 45° bottom chamfer (${elephant_foot_chamfer_mm} mm) & XY offset (${xy_offset_mm} mm)...`;
+        try {
+            const resp = await axios.post(`/api/mesh/tolerance-prep/${currentViewerFileId}`, {
+                fillet_radius_mm,
+                elephant_foot_chamfer_mm,
+                xy_offset_mm,
+                resolution: 56
+            });
+            const d = resp.data;
+            const t = d.tolerance_prep;
+            currentViewerFileId = d.file_id;
+            const wtBadge = t.is_watertight ? 'watertight' : 'open';
+            statusEl.innerHTML = `<span class="text-success fw-semibold">Tolerance Prep Ready</span> · `
+                + `Fillet R=${t.fillet_radius_mm} mm · Bottom chamfer ${t.elephant_foot_chamfer_mm} mm (1st-layer footprint: <strong>${t.bottom_footprint_before_mm2} → ${t.bottom_footprint_after_mm2} mm²</strong>, -${t.footprint_reduction_pct}%) · `
+                + `XY offset ${t.xy_offset_mm} mm · ${t.faces.toLocaleString()} faces (${wtBadge}), vol Δ ${t.volume_delta_pct}% · `
+                + `<a href="${d.stl_url}" download>Download STL</a> · <a href="${d.slicer_url}">Open in Slicer</a>`;
+            loadSTLFromUrl(d.stl_url, `Tolerance-Prepped STL (${wtBadge})`, d.file_id);
         } catch (err) {
             statusEl.innerHTML = `<span class="text-danger">${err?.response?.data?.error || err.message}</span>`;
         }
@@ -1474,6 +1535,7 @@
         document.getElementById('applyMeshDiffBtn').addEventListener('click', applyViewerMeshDiff);
         document.getElementById('applyEmbossBtn').addEventListener('click', applyViewerEmboss);
         document.getElementById('applyFastenerBtn').addEventListener('click', applyViewerFastener);
+        document.getElementById('applyTolerancePrepBtn').addEventListener('click', applyViewerTolerancePrep);
         document.getElementById('measureToggleBtn').addEventListener('click', toggleMeasureMode);
         document.getElementById('measureClearBtn').addEventListener('click', clearMeasurements);
         renderer.domElement.addEventListener('click', onViewportMeasureClick);

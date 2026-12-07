@@ -1889,3 +1889,68 @@ def mesh_fastener_endpoint(file_id):
         return jsonify({"error": f"Fastener generation failed: {e}"}), 500
 
 
+@api_bp.route("/mesh/tolerance-prep/<file_id>", methods=["POST"])
+def mesh_tolerance_prep_endpoint(file_id):
+    """Apply watertight 3D SDF edge filleting, 45° elephant's-foot chamfer, and XY contour offset."""
+    try:
+        upload_folder = current_app.config["UPLOAD_FOLDER"]
+        results_folder = current_app.config.get("RESULTS_FOLDER", upload_folder)
+        file_path = None
+        for folder in (upload_folder, results_folder):
+            for candidate in Path(folder).glob(f"{file_id}_*"):
+                file_path = candidate
+                break
+            if file_path is not None:
+                break
+        if file_path is None:
+            for folder in (upload_folder, results_folder):
+                direct = Path(folder) / file_id
+                if direct.exists():
+                    file_path = direct
+                    break
+        if not file_path or not file_path.exists():
+            return jsonify({"error": "File not found"}), 404
+
+        data = request.get_json(silent=True) or {}
+        from ..core.analysis.print_tolerance_sdf import apply_print_tolerance_prep
+
+        fillet_radius_mm = float(data.get("fillet_radius_mm", 1.5))
+        elephant_foot_chamfer_mm = float(data.get("elephant_foot_chamfer_mm", 0.8))
+        xy_offset_mm = float(data.get("xy_offset_mm", 0.0))
+        resolution = int(data.get("resolution", 56))
+
+        mesh = load_mesh(file_path)
+        result_mesh, summary = apply_print_tolerance_prep(
+            mesh,
+            fillet_radius_mm=fillet_radius_mm,
+            elephant_foot_chamfer_mm=elephant_foot_chamfer_mm,
+            xy_offset_mm=xy_offset_mm,
+            resolution=resolution,
+        )
+
+        new_file_id = str(uuid.uuid4())
+        out_name = f"{new_file_id}_tolerance_prep.stl"
+        result_mesh.export(str(results_folder / out_name), file_type="stl")
+        result_mesh.export(str(upload_folder / out_name), file_type="stl")
+
+        return (
+            jsonify(
+                {
+                    "success": True,
+                    "file_id": new_file_id,
+                    "stl_url": f"/results/{out_name}",
+                    "viewer_url": f"/viewer?file={new_file_id}",
+                    "slicer_url": f"/slicer?file={new_file_id}",
+                    "tolerance_prep": summary,
+                }
+            ),
+            200,
+        )
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except Exception as e:
+        logger.exception("Mesh tolerance-prep SDF error")
+        return jsonify({"error": f"Tolerance prep failed: {e}"}), 500
+
+
+

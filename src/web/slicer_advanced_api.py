@@ -342,3 +342,51 @@ def resin_drain_vent_endpoint(file_id: str):
         return jsonify({"success": False, "error": f"Resin hollow/drain failed: {exc}"}), 500
 
 
+@slicer_advanced_bp.route("/slicer/calibration-benchmark", methods=["POST"])
+def calibration_benchmark_endpoint():
+    """Synthesize a watertight 3D printer calibration & tolerance benchmark STL ready to slice."""
+    data = request.get_json(silent=True) or {}
+    try:
+        from ..core.analysis.calibration_benchmark import generate_calibration_benchmark
+
+        preset = str(data.get("preset", "all_in_one"))
+        nozzle_diameter_mm = float(data.get("nozzle_diameter_mm", 0.4))
+        min_clearance_mm = float(data.get("min_clearance_mm", 0.15))
+        plate_thickness_mm = float(data.get("plate_thickness_mm", 5.0))
+
+        mesh, summary = generate_calibration_benchmark(
+            preset=preset,
+            nozzle_diameter_mm=nozzle_diameter_mm,
+            min_clearance_mm=min_clearance_mm,
+            plate_thickness_mm=plate_thickness_mm,
+        )
+
+        upload_folder = Path(current_app.config["UPLOAD_FOLDER"])
+        results_folder = Path(current_app.config.get("RESULTS_FOLDER", upload_folder))
+        upload_folder.mkdir(parents=True, exist_ok=True)
+        results_folder.mkdir(parents=True, exist_ok=True)
+        uid = uuid.uuid4().hex[:8]
+        out_name = f"calibration_{summary['preset']}_{uid}.stl"
+        mesh.export(str(results_folder / out_name), file_type="stl")
+        mesh.export(str(upload_folder / out_name), file_type="stl")
+
+        return (
+            jsonify(
+                {
+                    "success": True,
+                    "file_id": out_name,
+                    "stl_url": f"/results/{out_name}",
+                    "viewer_url": f"/viewer?file={out_name}",
+                    "calibration": summary,
+                }
+            ),
+            200,
+        )
+    except ValueError as exc:
+        return jsonify({"success": False, "error": str(exc)}), 400
+    except Exception as exc:
+        logger.exception("Calibration benchmark generation failed")
+        return jsonify({"success": False, "error": f"Calibration benchmark failed: {exc}"}), 500
+
+
+

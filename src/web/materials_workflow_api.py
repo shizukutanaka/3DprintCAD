@@ -815,3 +815,84 @@ def simulation_mold_generator_endpoint():
         return jsonify({"success": False, "error": f"Mold generation failed: {exc}"}), 500
 
 
+@materials_workflow_bp.route("/simulation/enclosure-generator", methods=["POST"])
+def simulation_enclosure_generator_endpoint():
+    """Generate a watertight two-piece form-fitting protective enclosure (Base + Interlocking Lid)."""
+    upload_folder = Path(current_app.config["UPLOAD_FOLDER"])
+    results_folder = Path(current_app.config.get("RESULTS_FOLDER", upload_folder))
+    upload_folder.mkdir(parents=True, exist_ok=True)
+    results_folder.mkdir(parents=True, exist_ok=True)
+
+    mesh_path = None
+    tmp_path = None
+    try:
+        if "file" in request.files and request.files["file"].filename:
+            f = request.files["file"]
+            tmp_path = upload_folder / f"{uuid.uuid4()}_{f.filename}"
+            f.save(str(tmp_path))
+            mesh_path = tmp_path
+            params = request.form
+        else:
+            data = request.get_json(silent=True) or {}
+            file_id = data.get("file_id")
+            if not file_id:
+                return jsonify({"success": False, "error": "Upload an STL file or provide file_id"}), 400
+            mesh_path = _find_uploaded_file(file_id)
+            if not mesh_path:
+                return jsonify({"success": False, "error": "File not found"}), 404
+            params = data
+
+        style = str(params.get("style", "rounded_box"))
+        wall_thickness_mm = float(params.get("wall_thickness_mm", 3.0))
+        cavity_clearance_mm = float(params.get("cavity_clearance_mm", 0.50))
+        lip_height_mm = float(params.get("lip_height_mm", 2.5))
+        lip_clearance_mm = float(params.get("lip_clearance_mm", 0.25))
+        corner_radius_mm = float(params.get("corner_radius_mm", 3.0))
+        resolution = int(params.get("resolution", 52))
+
+        from ..core.analysis.enclosure_generator_sdf import generate_protective_enclosure
+
+        mesh = load_mesh(mesh_path)
+        base_mesh, lid_mesh, summary = generate_protective_enclosure(
+            mesh,
+            style=style,
+            wall_thickness_mm=wall_thickness_mm,
+            cavity_clearance_mm=cavity_clearance_mm,
+            lip_height_mm=lip_height_mm,
+            lip_clearance_mm=lip_clearance_mm,
+            corner_radius_mm=corner_radius_mm,
+            resolution=resolution,
+        )
+
+        id_base = str(uuid.uuid4())
+        id_lid = str(uuid.uuid4())
+        name_base = f"{id_base}_enclosure_base.stl"
+        name_lid = f"{id_lid}_enclosure_lid.stl"
+        base_mesh.export(str(results_folder / name_base))
+        base_mesh.export(str(upload_folder / name_base))
+        lid_mesh.export(str(results_folder / name_lid))
+        lid_mesh.export(str(upload_folder / name_lid))
+
+        return (
+            jsonify(
+                {
+                    "success": True,
+                    "base_file_id": id_base,
+                    "lid_file_id": id_lid,
+                    "base_url": f"/results/{name_base}",
+                    "lid_url": f"/results/{name_lid}",
+                    "base_slicer_url": f"/slicer?file={id_base}",
+                    "lid_slicer_url": f"/slicer?file={id_lid}",
+                    "enclosure": summary,
+                }
+            ),
+            200,
+        )
+    except ValueError as exc:
+        return jsonify({"success": False, "error": str(exc)}), 400
+    except Exception as exc:
+        logger.exception("Protective enclosure generation failed")
+        return jsonify({"success": False, "error": f"Enclosure generation failed: {exc}"}), 500
+
+
+

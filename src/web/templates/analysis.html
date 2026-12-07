@@ -239,6 +239,44 @@
 
 <div class="card card-custom mb-4">
     <div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">
+        <h3 class="h6 mb-0">3D Form-Fitting Protective Enclosure / Snap-Fit Case Generator (SDF)</h3>
+        <span class="badge bg-success">Custom Cavity + Interlocking Step-Lip</span>
+    </div>
+    <div class="card-body">
+        <form id="enclosure-gen-form" class="row g-3 align-items-end">
+            <div class="col-md-3">
+                <label for="enclosure-file" class="form-label small mb-1">Object to Enclose (STL)</label>
+                <input class="form-control form-control-sm" type="file" id="enclosure-file" name="file" accept=".stl" required>
+            </div>
+            <div class="col-md-2">
+                <label for="enclosure-style" class="form-label small mb-1">Shell Style</label>
+                <select class="form-select form-select-sm" id="enclosure-style" name="style">
+                    <option value="rounded_box" selected>Rounded Protective Case</option>
+                    <option value="conformal_shell">Conformal 3D Clamshell</option>
+                </select>
+            </div>
+            <div class="col-md-1">
+                <label for="enclosure-wall" class="form-label small mb-1">Wall (mm)</label>
+                <input type="number" class="form-control form-control-sm" id="enclosure-wall" name="wall_thickness_mm" value="3" min="1.5" max="12" step="0.5">
+            </div>
+            <div class="col-md-2">
+                <label for="enclosure-cav-clr" class="form-label small mb-1">Cavity Gap (mm)</label>
+                <input type="number" class="form-control form-control-sm" id="enclosure-cav-clr" name="cavity_clearance_mm" value="0.5" min="0.1" max="4" step="0.1">
+            </div>
+            <div class="col-md-2">
+                <label for="enclosure-lip-clr" class="form-label small mb-1">Lip Clearance (mm)</label>
+                <input type="number" class="form-control form-control-sm" id="enclosure-lip-clr" name="lip_clearance_mm" value="0.25" min="0.05" max="0.8" step="0.05">
+            </div>
+            <div class="col-md-2 d-grid">
+                <button type="submit" class="btn btn-sm btn-primary-custom">Generate Case</button>
+            </div>
+        </form>
+        <div id="enclosure-results" class="mt-3"></div>
+    </div>
+</div>
+
+<div class="card card-custom mb-4">
+    <div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">
         <h3 class="h6 mb-0">3D Simulation &amp; Stress Viewport</h3>
         <div class="d-flex align-items-center gap-3">
             <div class="form-check form-switch mb-0">
@@ -946,6 +984,64 @@
                         });
                     } else {
                         results.innerHTML = `<div class="alert alert-danger mb-0">Mold generation failed: ${data.error || 'Unknown error'}</div>`;
+                    }
+                } catch (err) {
+                    results.innerHTML = `<div class="alert alert-danger mb-0">Request error: ${err.message}</div>`;
+                }
+            });
+        }
+
+        const enclosureForm = document.getElementById('enclosure-gen-form');
+        if (enclosureForm) {
+            enclosureForm.addEventListener('submit', async (e) => {
+                e.preventDefault();
+                const fileInput = document.getElementById('enclosure-file');
+                const results = document.getElementById('enclosure-results');
+                if (!fileInput.files.length) {
+                    results.innerHTML = '<div class="alert alert-warning mb-0">Please select an STL file to enclose.</div>';
+                    return;
+                }
+                const formData = new FormData();
+                formData.append('file', fileInput.files[0]);
+                formData.append('style', document.getElementById('enclosure-style').value || 'rounded_box');
+                formData.append('wall_thickness_mm', document.getElementById('enclosure-wall').value || '3');
+                formData.append('cavity_clearance_mm', document.getElementById('enclosure-cav-clr').value || '0.5');
+                formData.append('lip_clearance_mm', document.getElementById('enclosure-lip-clr').value || '0.25');
+
+                results.innerHTML = '<div class="alert alert-info mb-0">Generating watertight two-piece protective enclosure (custom cavity + interlocking step-lip)...</div>';
+
+                try {
+                    const resp = await fetch('/api/simulation/enclosure-generator', { method: 'POST', body: formData });
+                    const data = await resp.json();
+                    if (resp.ok && data.success) {
+                        const enc = data.enclosure;
+                        const wtBase = enc.base.is_watertight ? 'watertight' : 'open';
+                        const wtLid = enc.lid.is_watertight ? 'watertight' : 'open';
+                        results.innerHTML = `
+                            <div class="alert alert-success mb-0">
+                                <strong>Two-Piece Protective Case Ready</strong> (${enc.style}, Wall ${enc.wall_thickness_mm} mm, Cavity gap ${enc.cavity_clearance_mm} mm, Lip ${enc.lip_height_mm} mm @ ${enc.lip_clearance_mm} mm clr) ·
+                                Cavity <strong>${enc.cavity_volume_ml} mL</strong> (~${enc.est_pla_grams} g PLA / ~${enc.est_petg_grams} g PETG) ·
+                                Base: ${enc.base.faces.toLocaleString()} faces (${wtBase}) · Lid: ${enc.lid.faces.toLocaleString()} faces (${wtLid})
+                                <br>
+                                <a href="${data.base_url}" class="btn btn-sm btn-outline-primary mt-2 me-2" download>Download Base STL</a>
+                                <a href="${data.lid_url}" class="btn btn-sm btn-outline-warning mt-2 me-2" download>Download Lid STL</a>
+                                <a href="${data.base_slicer_url}" class="btn btn-sm btn-outline-secondary mt-2 me-2">Slice Base</a>
+                                <a href="${data.lid_slicer_url}" class="btn btn-sm btn-outline-secondary mt-2">Slice Lid</a>
+                            </div>`;
+
+                        const loader = new THREE.STLLoader();
+                        loader.load(data.base_url, (geomBase) => {
+                            loader.load(data.lid_url, (geomLid) => {
+                                displayMoldAssembly(
+                                    geomBase,
+                                    geomLid,
+                                    'z',
+                                    `Exploded Protective Case (${enc.style} · Blue: Base w/ male lip · Amber: Lid w/ female groove · Cavity ${enc.cavity_volume_ml} mL)`
+                                );
+                            });
+                        });
+                    } else {
+                        results.innerHTML = `<div class="alert alert-danger mb-0">Enclosure generation failed: ${data.error || 'Unknown error'}</div>`;
                     }
                 } catch (err) {
                     results.innerHTML = `<div class="alert alert-danger mb-0">Request error: ${err.message}</div>`;

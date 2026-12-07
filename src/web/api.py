@@ -1953,4 +1953,77 @@ def mesh_tolerance_prep_endpoint(file_id):
         return jsonify({"error": f"Tolerance prep failed: {e}"}), 500
 
 
+@api_bp.route("/mesh/mounting-bracket/<file_id>", methods=["POST"])
+def mesh_mounting_bracket_endpoint(file_id):
+    """Generate a watertight 3D mounting flange, wall-mount bracket, or conformal holding cradle (SDF)."""
+    try:
+        upload_folder = current_app.config["UPLOAD_FOLDER"]
+        results_folder = current_app.config.get("RESULTS_FOLDER", upload_folder)
+        file_path = None
+        for folder in (upload_folder, results_folder):
+            for candidate in Path(folder).glob(f"{file_id}_*"):
+                file_path = candidate
+                break
+            if file_path is not None:
+                break
+        if file_path is None:
+            for folder in (upload_folder, results_folder):
+                direct = Path(folder) / file_id
+                if direct.exists():
+                    file_path = direct
+                    break
+        if not file_path or not file_path.exists():
+            return jsonify({"error": "File not found"}), 404
+
+        data = request.get_json(silent=True) or {}
+        from ..core.analysis.mounting_bracket_sdf import generate_mounting_bracket_sdf
+
+        mount_type = str(data.get("mount_type", "bottom_flange"))
+        flange_thickness_mm = float(data.get("flange_thickness_mm", 4.0))
+        flange_margin_mm = float(data.get("flange_margin_mm", 10.0))
+        bolt_size = str(data.get("bolt_size", "M4"))
+        bolt_count = int(data.get("bolt_count", 4))
+        add_gussets = bool(data.get("add_gussets", True))
+        clearance_mm = float(data.get("clearance_mm", 0.35))
+        resolution = int(data.get("resolution", 56))
+
+        mesh = load_mesh(file_path)
+        result_mesh, summary = generate_mounting_bracket_sdf(
+            mesh,
+            mount_type=mount_type,
+            flange_thickness_mm=flange_thickness_mm,
+            flange_margin_mm=flange_margin_mm,
+            bolt_size=bolt_size,
+            bolt_count=bolt_count,
+            add_gussets=add_gussets,
+            clearance_mm=clearance_mm,
+            resolution=resolution,
+        )
+
+        new_file_id = str(uuid.uuid4())
+        out_name = f"{new_file_id}_mounting_{summary['mount_type']}.stl"
+        result_mesh.export(str(results_folder / out_name), file_type="stl")
+        result_mesh.export(str(upload_folder / out_name), file_type="stl")
+
+        return (
+            jsonify(
+                {
+                    "success": True,
+                    "file_id": new_file_id,
+                    "stl_url": f"/results/{out_name}",
+                    "viewer_url": f"/viewer?file={new_file_id}",
+                    "slicer_url": f"/slicer?file={new_file_id}",
+                    "mounting_bracket": summary,
+                }
+            ),
+            200,
+        )
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except Exception as e:
+        logger.exception("Mesh mounting-bracket SDF error")
+        return jsonify({"error": f"Mounting bracket generation failed: {e}"}), 500
+
+
+
 

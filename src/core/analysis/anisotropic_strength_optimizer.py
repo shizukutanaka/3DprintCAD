@@ -84,10 +84,10 @@ _AXIS_VECTORS: Dict[str, np.ndarray] = {
 _CANDIDATE_ORIENTATIONS: List[Tuple[str, str, Tuple[float, float, float]]] = [
     ("flat_z_up", "As-Modeled (+Z Up)", (0.0, 0.0, 0.0)),
     ("flip_z_down", "Flipped 180° (-Z Up)", (180.0, 0.0, 0.0)),
-    ("rot_x_90", "Sideways +Y→Z (Rot X +90°)", (90.0, 0.0, 0.0)),
-    ("rot_x_neg90", "Sideways -Y→Z (Rot X -90°)", (-90.0, 0.0, 0.0)),
-    ("rot_y_90", "Upright -X→Z (Rot Y +90°)", (0.0, 90.0, 0.0)),
-    ("rot_y_neg90", "Upright +X→Z (Rot Y -90°)", (0.0, -90.0, 0.0)),
+    ("rot_x_90", "Rotated X +90° (+Y→Z)", (90.0, 0.0, 0.0)),
+    ("rot_x_neg90", "Rotated X -90° (-Y→Z)", (-90.0, 0.0, 0.0)),
+    ("rot_y_90", "Rotated Y +90° (-X→Z)", (0.0, 90.0, 0.0)),
+    ("rot_y_neg90", "Rotated Y -90° (+X→Z)", (0.0, -90.0, 0.0)),
     ("tilt_x_45", "Diagonal 45° (Rot X +45°)", (45.0, 0.0, 0.0)),
     ("tilt_y_45", "Diagonal 45° (Rot Y +45°)", (0.0, 45.0, 0.0)),
 ]

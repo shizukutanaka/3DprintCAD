@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 from enum import Enum
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 import trimesh
@@ -62,7 +62,11 @@ class MeshRepairer:
         self.repair_history: List[RepairResult] = []
 
     def repair_mesh(
-        self, mesh: trimesh.Trimesh, validation_result: Optional[MeshValidationResult] = None
+        self,
+        mesh: trimesh.Trimesh,
+        validation_result: Optional[MeshValidationResult] = None,
+        *,
+        repair_plan: Optional[Sequence[RepairOperation]] = None,
     ) -> Tuple[trimesh.Trimesh, MeshRepairSummary]:
         """Perform comprehensive mesh repair."""
         self.repair_history.clear()
@@ -73,7 +77,8 @@ class MeshRepairer:
         original_stats = self._get_mesh_stats(original_mesh)
 
         # Determine repair strategy based on validation issues
-        repair_plan = self._create_repair_plan(validation_result)
+        if repair_plan is None:
+            repair_plan = self._create_repair_plan(validation_result)
 
         # Execute repair operations
         for operation in repair_plan:

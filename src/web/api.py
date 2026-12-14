@@ -13,7 +13,7 @@ logger = logging.getLogger(__name__)
 
 from ..adapters import load_mesh
 from ..core.analysis import mesh_validator
-from ..core.analysis.mesh_repair import repair_mesh
+from ..core.analysis.validate_repair_pipeline import validate_and_repair_mesh
 from ..core.analysis.topology_optimization import (
     TopologyOptimizationSettings,
     create_simple_load_case,
@@ -339,11 +339,9 @@ def repair_mesh_api(file_id):
 
         # Load and repair
         mesh = load_mesh(file_path)
-        repair_output = repair_mesh(mesh, aggressive=aggressive)
-        if isinstance(repair_output, tuple):
-            repaired_mesh, repair_summary = repair_output
-        else:
-            repaired_mesh, repair_summary = repair_output, None
+        pipeline_result = validate_and_repair_mesh(mesh, aggressive=aggressive)
+        repaired_mesh = pipeline_result.repaired_mesh
+        repair_summary = pipeline_result.repair_summary
 
         if repaired_mesh is not None:
             # Save repaired mesh
@@ -361,7 +359,7 @@ def repair_mesh_api(file_id):
             )
 
             # Re-validate repaired mesh
-            validation_result = mesh_validator.validate_mesh(repaired_mesh)
+            validation_result = pipeline_result.final_validation
             validation_payload = validation_result.to_dict()
             validation_payload["mesh_stats"] = {
                 "vertex_count": int(len(repaired_mesh.vertices)),
@@ -373,6 +371,17 @@ def repair_mesh_api(file_id):
                 "repaired_id": repaired_id,
                 "download_url": url_for("result_file", filename=repaired_filename, _external=False),
                 "validation": validation_payload,
+                "repair_diff": pipeline_result.geometry_diff.as_dict(),
+                "repair_pipeline": {
+                    "sequence": ["validate", "repair", "revalidate"],
+                    "repair_plan": [operation.value for operation in pipeline_result.repair_plan],
+                    "unrepairable_issue_codes": list(pipeline_result.unrepairable_issue_codes),
+                    "issue_operation_mapping": {
+                        code: [operation.value for operation in operations]
+                        for code, operations in pipeline_result.issue_operation_mapping.items()
+                    },
+                    "initial_validation": pipeline_result.initial_validation.to_dict(),
+                },
             }
             if repair_summary is not None:
                 response_payload["repair_summary"] = {

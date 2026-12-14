@@ -17,8 +17,8 @@ from flask import Blueprint, current_app, jsonify, request
 from werkzeug.utils import secure_filename
 
 from ..adapters import load_mesh
-from ..core.analysis.mesh_repair import repair_mesh
 from ..core.analysis.mesh_validator import validate_mesh
+from ..core.analysis.validate_repair_pipeline import validate_and_repair_mesh
 from ..core.materials import (
     CompatibilityInfo,
     MaterialCategory,
@@ -316,6 +316,8 @@ def run_workflow_api():
     stages: List[Dict[str, Any]] = []
     repaired_url = None
     gcode_url = None
+    repair_diff = None
+    repair_pipeline = None
 
     try:
         # Stage 1: Load & inspect
@@ -344,7 +346,19 @@ def run_workflow_api():
         # Stage 3: Auto-repair if requested and needed
         working_mesh = mesh
         if auto_repair and (not mesh.is_watertight or issue_count > 0):
-            repaired_mesh, repair_summary = repair_mesh(mesh, val_res)
+            pipeline_result = validate_and_repair_mesh(mesh)
+            repaired_mesh = pipeline_result.repaired_mesh
+            repair_summary = pipeline_result.repair_summary
+            repair_diff = pipeline_result.geometry_diff.as_dict()
+            repair_pipeline = {
+                "sequence": ["validate", "repair", "revalidate"],
+                "repair_plan": [operation.value for operation in pipeline_result.repair_plan],
+                "unrepairable_issue_codes": list(pipeline_result.unrepairable_issue_codes),
+                "issue_operation_mapping": {
+                    code: [operation.value for operation in operations]
+                    for code, operations in pipeline_result.issue_operation_mapping.items()
+                },
+            }
             working_mesh = repaired_mesh
             rep_name = f"{upload_id}_repaired.stl"
             working_mesh.export(str(results_dir / rep_name))
@@ -420,6 +434,8 @@ def run_workflow_api():
             "viewer_url": f"/viewer?file={upload_id}",
             "slicer_url": f"/slicer?file={upload_id}",
             "repaired_stl_url": repaired_url,
+            "repair_diff": repair_diff,
+            "repair_pipeline": repair_pipeline,
             "gcode_url": gcode_url,
         }
         _WORKFLOW_RUNS.append(run_record)

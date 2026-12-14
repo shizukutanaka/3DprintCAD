@@ -93,6 +93,16 @@ class TestWebAPI3DWorkflows:
         assert rep_data["success"] is True
         assert rep_data["validation"]["is_valid"] is True
         assert "repair_summary" in rep_data
+        assert rep_data["repair_pipeline"]["sequence"] == ["validate", "repair", "revalidate"]
+        assert rep_data["repair_pipeline"]["repair_plan"][0] == "remove_duplicates"
+        assert rep_data["repair_pipeline"]["repair_plan"][-1] == "fix_normals"
+        assert rep_data["repair_diff"]["before"]["vertex_count"] == 8
+        assert rep_data["repair_diff"]["after"]["vertex_count"] == 8
+        assert rep_data["repair_diff"]["state_transitions"]["watertight"] == {
+            "before": True,
+            "after": True,
+        }
+        assert rep_data["repair_diff"]["shape_changed"] is False
 
         # 4. Slice endpoint
         resp_slice = web_client.post(
@@ -136,6 +146,13 @@ class TestWebAPI3DWorkflows:
         assert ar_data["success"] is True
         assert ar_data["repaired"] is True
         assert ar_data["improvement"]["issues_after"] < ar_data["improvement"]["issues_before"]
+        assert ar_data["repair_pipeline"]["sequence"] == ["validate", "repair", "revalidate"]
+        assert "fill_holes" in ar_data["repair_pipeline"]["repair_plan"]
+        assert ar_data["repair_diff"]["state_transitions"]["watertight"] == {
+            "before": False,
+            "after": True,
+        }
+        assert ar_data["repair_diff"]["shape_changed"] is True
         dl_rep = web_client.get(
             f"/results/{up_data['file_id']}_repaired.stl",
             environ_base={"REMOTE_ADDR": "10.2.0.3"},

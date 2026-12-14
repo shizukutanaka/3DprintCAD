@@ -229,8 +229,18 @@ class ErrorRecoveryManager:
             # Try aggressive repair if not already used
             if not getattr(args, "aggressive_repair", False):
                 self.logger.info("Trying aggressive repair recovery")
-                from .core.analysis.mesh_repair import repair_mesh
-                repaired_mesh, repair_summary = repair_mesh(mesh, aggressive=True)
+                from .core.analysis.validate_repair_pipeline import validate_and_repair_mesh
+                mesh_validator = _lazy_import_mesh_validator()
+                settings = mesh_validator.MeshValidationSettings(
+                    min_wall_thickness_mm=args.min_wall,
+                    min_feature_size_mm=args.min_feature,
+                    support_overhang_angle_deg=args.overhang_angle,
+                )
+                pipeline_result = validate_and_repair_mesh(
+                    mesh, settings=settings, aggressive=True
+                )
+                repaired_mesh = pipeline_result.repaired_mesh
+                repair_summary = pipeline_result.repair_summary
 
                 if repaired_mesh is not None:
                     return {
@@ -241,7 +251,17 @@ class ErrorRecoveryManager:
                             "remaining_issues": repair_summary.remaining_issues,
                             "success": repair_summary.repair_success,
                             "recovery_used": True,
-                        }
+                        },
+                        "repair_diff": pipeline_result.geometry_diff.as_dict(),
+                        "repair_pipeline": {
+                            "sequence": ["validate", "repair", "revalidate"],
+                            "repair_plan": [operation.value for operation in pipeline_result.repair_plan],
+                            "unrepairable_issue_codes": list(pipeline_result.unrepairable_issue_codes),
+                            "issue_operation_mapping": {
+                                code: [operation.value for operation in operations]
+                                for code, operations in pipeline_result.issue_operation_mapping.items()
+                            },
+                        },
                     }
 
         except Exception as recovery_error:
@@ -2717,9 +2737,14 @@ Configuration Files:
                         # Repair if needed
                         if args.repair and validation.issues:
                             with watchdog_timer(min(timeout_seconds * 0.3, 90), f"repair_mesh_{file_path.name}"):
-                                # Lazy import repair_mesh
-                                from .core.analysis.mesh_repair import repair_mesh
-                                repaired_mesh, repair_summary = repair_mesh(mesh, aggressive=args.aggressive_repair)
+                                from .core.analysis.validate_repair_pipeline import validate_and_repair_mesh
+                                pipeline_result = validate_and_repair_mesh(
+                                    mesh,
+                                    settings=settings,
+                                    aggressive=args.aggressive_repair,
+                                )
+                                repaired_mesh = pipeline_result.repaired_mesh
+                                repair_summary = pipeline_result.repair_summary
                                 if repaired_mesh is not None:
                                     mesh = repaired_mesh
                                     result["repaired"] = True
@@ -2729,6 +2754,16 @@ Configuration Files:
                                         "remaining_issues": repair_summary.remaining_issues,
                                         "success": repair_summary.repair_success
                                     }
+                                    result["repair_diff"] = pipeline_result.geometry_diff.as_dict()
+                                    result["repair_pipeline"] = {
+                                        "sequence": ["validate", "repair", "revalidate"],
+                                        "repair_plan": [operation.value for operation in pipeline_result.repair_plan],
+                                        "unrepairable_issue_codes": list(pipeline_result.unrepairable_issue_codes),
+                                        "issue_operation_mapping": {
+                                            code: [operation.value for operation in operations]
+                                            for code, operations in pipeline_result.issue_operation_mapping.items()
+                                        },
+                                    }
                                     if getattr(args, "save_repaired", None) and not self.read_only_output:
                                         repaired_path = args.save_repaired.expanduser().resolve()
                                         repaired_path.parent.mkdir(parents=True, exist_ok=True)
@@ -2736,7 +2771,7 @@ Configuration Files:
                                         result["repaired_file"] = str(repaired_path)
 
                                     # Re-validate after repair
-                                    validation = mesh_validator.validate_mesh(repaired_mesh, settings=settings)
+                                    validation = pipeline_result.final_validation
                                     result["validation_after_repair"] = validation.as_dict()
 
                 # Slice with timeout protection

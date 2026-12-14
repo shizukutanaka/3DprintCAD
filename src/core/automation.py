@@ -7,7 +7,7 @@ import logging
 
 from ..adapters import load_mesh
 from .analysis.mesh_validator import validate_mesh, MeshValidationSettings
-from .analysis.mesh_repair import repair_mesh
+from .analysis.validate_repair_pipeline import validate_and_repair_mesh
 from .recommendation import RecommendationEngine
 
 logger = logging.getLogger(__name__)
@@ -138,11 +138,11 @@ class AutoRepair:
         # Perform repair
         try:
             mesh = load_mesh(file_path)
-            repair_output = repair_mesh(mesh, aggressive=aggressive)
-            if isinstance(repair_output, tuple):
-                repaired_mesh, repair_summary = repair_output
-            else:
-                repaired_mesh, repair_summary = repair_output, None
+            pipeline_result = validate_and_repair_mesh(
+                mesh, settings=self.validator.settings, aggressive=aggressive
+            )
+            repaired_mesh = pipeline_result.repaired_mesh
+            repair_summary = pipeline_result.repair_summary
 
             if repaired_mesh is None:
                 return {
@@ -169,6 +169,16 @@ class AutoRepair:
                 'output_file': str(output_path),
                 'before_validation': validation,
                 'after_validation': post_validation,
+                'repair_diff': pipeline_result.geometry_diff.as_dict(),
+                'repair_pipeline': {
+                    'sequence': ['validate', 'repair', 'revalidate'],
+                    'repair_plan': [operation.value for operation in pipeline_result.repair_plan],
+                    'unrepairable_issue_codes': list(pipeline_result.unrepairable_issue_codes),
+                    'issue_operation_mapping': {
+                        code: [operation.value for operation in operations]
+                        for code, operations in pipeline_result.issue_operation_mapping.items()
+                    },
+                },
                 'improvement': {
                     'issues_before': len(validation['validation']['issues']),
                     'issues_after': len(post_validation['validation']['issues'])

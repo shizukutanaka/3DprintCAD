@@ -123,6 +123,13 @@ def test_workflow_pipeline_runs_end_to_end_on_broken_stl(web_client):
     assert wf["status"] == "completed"
     assert len(wf["stages"]) == 4
     assert wf["repaired_stl_url"].startswith("/results/")
+    assert wf["repair_pipeline"]["sequence"] == ["validate", "repair", "revalidate"]
+    assert "fill_holes" in wf["repair_pipeline"]["repair_plan"]
+    assert wf["repair_diff"]["state_transitions"]["watertight"] == {
+        "before": False,
+        "after": True,
+    }
+    assert wf["repair_diff"]["shape_changed"] is True
     assert wf["gcode_url"].startswith("/results/")
     assert wf["slice"]["total_layers"] > 0
     assert wf["cost_estimate"]["weight_grams"] > 0

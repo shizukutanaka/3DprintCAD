@@ -193,6 +193,13 @@ endsolid test_cube_with_hole
 
         assert result["success"] is True
         assert "repaired" in result or result.get("validation", {}).get("issues", [])
+        assert result["repair_pipeline"]["sequence"] == ["validate", "repair", "revalidate"]
+        assert result["repair_pipeline"]["repair_plan"][0] == "remove_duplicates"
+        assert result["repair_pipeline"]["repair_plan"][-1] == "fix_normals"
+        assert "fill_holes" in result["repair_pipeline"]["issue_operation_mapping"]["GEOM_WATERTIGHT"]
+        assert result["repair_diff"]["before"]["face_count"] == 1
+        assert "volume_mm3" in result["repair_diff"]["delta"]
+        assert result["repair_diff"]["state_transitions"]["watertight"]["before"] is False
 
     def test_slicing_workflow(self, temp_dir, sample_stl_file):
         """Test slicing workflow."""
@@ -257,6 +264,35 @@ endsolid test_cube_with_hole
 
         finally:
             shutdown_distributed_processing()
+
+
+    def test_distributed_repair_task_reports_pipeline_diff(self, temp_dir):
+        """Distributed mesh repair returns the same ordered plan and geometry diff."""
+        import trimesh
+        from src.cloud.distributed_processor import MeshProcessingTaskProcessor, ProcessingTask
+
+        cube = trimesh.creation.box(extents=[5.0, 5.0, 5.0])
+        broken = trimesh.Trimesh(
+            vertices=cube.vertices.copy(), faces=cube.faces[:-1].copy(), process=False
+        )
+        input_file = temp_dir / "distributed_broken.stl"
+        broken.export(str(input_file))
+
+        task = ProcessingTask(
+            task_id="repair-diff-test",
+            operation="repair",
+            input_data={"mesh_data": str(input_file)},
+        )
+        result = asyncio.run(MeshProcessingTaskProcessor().process_task(task))
+
+        assert result["success"] is True
+        assert result["repair_pipeline"]["sequence"] == ["validate", "repair", "revalidate"]
+        assert "fill_holes" in result["repair_pipeline"]["repair_plan"]
+        assert result["repair_diff"]["state_transitions"]["watertight"] == {
+            "before": False,
+            "after": True,
+        }
+        assert result["validation_after_repair"]["success"] is True
 
     def test_compliance_workflow(self, temp_dir):
         """Test compliance management workflow."""

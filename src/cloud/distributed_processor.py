@@ -165,12 +165,12 @@ class MeshProcessingTaskProcessor(TaskProcessor):
     def __init__(self):
         # Import here to avoid circular imports
         from ..core.analysis.mesh_validator import validate_mesh
-        from ..core.analysis.mesh_repair import repair_mesh
+        from ..core.analysis.validate_repair_pipeline import validate_and_repair_mesh
         from ..core.slicing import SlicingEngine
         from ..adapters import load_mesh
 
         self.mesh_validator = validate_mesh
-        self.mesh_repair = repair_mesh
+        self.validate_and_repair = validate_and_repair_mesh
         self.slicing_engine = SlicingEngine
         self.mesh_loader = load_mesh
 
@@ -202,12 +202,25 @@ class MeshProcessingTaskProcessor(TaskProcessor):
                 result['success'] = validation_result.success
 
             elif operation == 'repair':
-                repaired_mesh, repair_summary = self.mesh_repair(mesh)
+                pipeline_result = self.validate_and_repair(mesh)
+                repaired_mesh = pipeline_result.repaired_mesh
+                repair_summary = pipeline_result.repair_summary
                 result['repair_summary'] = {
                     'operations_performed': [op.operation.value for op in repair_summary.operations_performed],
                     'issues_fixed': repair_summary.issues_fixed,
                     'success': repair_summary.repair_success
                 }
+                result['repair_diff'] = pipeline_result.geometry_diff.as_dict()
+                result['repair_pipeline'] = {
+                    'sequence': ['validate', 'repair', 'revalidate'],
+                    'repair_plan': [operation.value for operation in pipeline_result.repair_plan],
+                    'unrepairable_issue_codes': list(pipeline_result.unrepairable_issue_codes),
+                    'issue_operation_mapping': {
+                        code: [operation.value for operation in operations]
+                        for code, operations in pipeline_result.issue_operation_mapping.items()
+                    },
+                }
+                result['validation_after_repair'] = pipeline_result.final_validation.as_dict()
                 result['success'] = repaired_mesh is not None
 
             elif operation == 'slice':
